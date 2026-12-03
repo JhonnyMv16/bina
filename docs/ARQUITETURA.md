@@ -1,0 +1,103 @@
+# BINA — arquitetura e contexto para IA
+
+## Escopo
+
+Painel de um operador em uma VPS, com um usuário administrador inicial e um motor ativo por banco. Negocia contratos Deriv CALL/PUT por regra EMA/RSI, com credenciais demo e real separadas. Não é plataforma multiusuário/multitenant, carteira de terceiros, serviço de saques ou estratégia com rentabilidade demonstrada.
+
+## Componentes
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `app/main.py` | Ciclo de vida, autenticação das rotas, contas, seleção de modo, API e arquivos da UI |
+| `app/auth.py` | Usuários SQLite, scrypt, sessões por hash, expiração, revogação e rate limit |
+| `app/core.py` | Configuração validada, indicadores, diário durável, métricas e backtest aproximado |
+| `app/broker.py` | REST de OTP, validação do modo/endereço e RPC WebSocket da API nova Deriv |
+| `app/engine.py` | Estratégia em velas fechadas, controles, compra, liquidação, heartbeat e reconexão |
+| `app/integrations.py` | Criptografia Fernet de tokens e fila persistente Telegram |
+| `app/static/` | Login, dashboard, contas/segurança, Telegram e CSS responsivo |
+| `tools.py` | Backup, recuperação de senha e conferência manual de ordens |
+| `deploy/` | Preparação Python para aaPanel e exemplo de proxy |
+
+## Ciclo de uma operação
+
+1. O operador entra, escolhe demo/real, conecta e inicia. Iniciar real exige `confirm_real=true` no backend.
+2. O motor confere contratos conhecidos ainda abertos; se houver pendência incerta, não compra.
+3. Valida limites do dia, janela de horários, intervalo mínimo, calendário (se ativo), relógio e histórico.
+4. Considera apenas velas encerradas. Um novo cruzamento EMA/RSI pode gerar CALL/PUT.
+5. Obtém saldo e proposta; confere pagamento mínimo e preço máximo autorizado. Descarta sinal atrasado.
+6. Insere ordem `pending`, com restrição de unicidade conta/símbolo/vela, e faz commit durável.
+7. Envia a compra uma única vez. Resposta válida gera `open` com ID; rejeição explícita gera `rejected`; resposta perdida/inválida gera `uncertain` e pausa o motor.
+8. Consulta `proposal_open_contract` até `is_sold`. Grava lucro/prejuízo líquido como `settled`; zero é contado como empate/devolução.
+9. Coloca alerta na fila. O envio Telegram não integra a transação da compra.
+
+Uma interrupção no meio do envio deixa `pending`; esse estado também bloqueia novas entradas. Não há alegação de exactly-once pela rede: a garantia local é não reenviar uma intenção registrada sem conferência. A ferramenta `reconcile` requer identificação manual do contrato no extrato e confirma os principais campos. `no-purchase` é declaração explícita do operador, não prova automatizada.
+
+## Persistência
+
+SQLite com WAL e `synchronous=FULL`. Todas as consultas de estado do servidor usam o mesmo event loop; não compartilhe essa conexão com threads. Apenas o cálculo de backtest, que recebe objetos sem conexão, vai para `asyncio.to_thread`.
+
+| Tabela | Conteúdo |
+|---|---|
+| `users` | Usuário, hash scrypt e criação |
+| `sessions` | SHA-256 do token aleatório, usuário e validade |
+| `login_attempts` | Falhas recentes por IP, janela de 15 minutos |
+| `config` | Parâmetros independentes: ID 1 demo, ID 2 real |
+| `integrations` | Contas, modo selecionado e preferências; tokens criptografados |
+| `orders` | Intenção e ciclo da compra, conta, tipo, moeda e resultado |
+| `logs` | Últimos eventos administrativos/operacionais |
+| `reports` | Avaliações históricas aproximadas |
+| `notifications` | Outbox Telegram, tentativas e resultado de entrega |
+
+A migração adiciona `mode` e `currency` à tabela antiga. Ordens antigas são marcadas demo; moeda em branco só é preenchida após consultar a conta correspondente. O histórico anterior é preservado. O banco da versão 1 não tinha usuários: o primeiro administrador é criado a partir do `.env`.
+
+`data/app.key` é criado uma vez com permissão 600 e deve acompanhar os backups do banco. Fernet protege o token armazenado; quem obtiver banco e chave pode decifrá-lo. Permissões do servidor continuam essenciais. Não gere uma nova chave para uma base existente, não a envie ao GitHub e não remova `data/` ao atualizar.
+
+## Autenticação
+
+Senha com scrypt `N=131072`, `r=8`, `p=1`, salt individual de 16 bytes. Sessões usam 32 bytes aleatórios e são armazenadas por SHA-256, com expiração absoluta em 12 horas. Cookies HttpOnly, SameSite Strict e Secure por padrão. Troca/recuperação de senha revoga todas as sessões.
+
+Cinco falhas por IP em 15 minutos bloqueiam novas tentativas nesse IP. O proxy local deve encaminhar IP real corretamente; não aceite cabeçalhos falsificáveis de clientes externos. O sistema não inclui MFA nem recuperação por email; a recuperação é local por terminal da VPS. Não há cadastro público de usuários.
+
+Operações mutáveis exigem `X-Robot-Request: 1`, sessão válida e políticas SameSite. Não há CORS permissivo. CSP restringe scripts/estilos a arquivos da própria origem; mensagens e dados são inseridos no DOM via `textContent`, não HTML arbitrário.
+
+## Modo e moeda
+
+O modo selecionado é persistido, mas não o estado de execução. Após reiniciar, o motor fica parado e desconectado. Trocar de conta exige ausência de operação pendente em todo o banco. O backend substitui a conexão, limpa cotações/sinais/saldo em memória e carrega parâmetros do modo escolhido.
+
+Credenciais e saldos vêm do servidor, nunca de JavaScript confiável por presunção. A URL de OTP só é aceita em `wss://api.derivws.com/trading/v1/options/ws/{modo}`. As estatísticas são filtradas pela conta e pelo modo; análises monetárias também filtram a moeda. O aplicativo não converte moedas. Operações manuais fora do BINA não são importadas para o diário.
+
+## Heartbeat e reconexão
+
+Com conexão ativa, saldo/conexão é conferido a cada 30 segundos, inclusive com motor parado. Uma falha pausa entradas, enfileira alertas e agenda reconexão com espera crescente, até 300 segundos. Após recuperar a conexão, consulta ordens conhecidas e permanece parado. A intenção de operar precisa ser dada novamente pelo usuário.
+
+Parar entradas não fecha contratos. Não há cancelamento de um pedido `buy` que já tenha sido enviado. A resposta do botão de parada espera a seção crítica terminar; o diário continua necessário para casos em que a resposta de compra se perde.
+
+## Telegram
+
+Bot token criptografado no banco. GET retorna apenas presença do token, preferências, estado e histórico de entrega. Mensagens contêm modo, conta, ativo, contrato e resultado, sem tokens/senhas.
+
+`emit` grava na outbox sem chamar rede. Um worker independente envia pelo `sendMessage` oficial, em texto simples, com timeout e até cinco tentativas. Destino alterado, token alterado ou desativação cancela itens antigos em fila. Há deduplicação local de eventos repetidos por 60 segundos. A rede não garante entrega única: resposta perdida pode duplicar aviso.
+
+Sem internet ou energia a própria VPS não consegue emitir um alerta imediato. Fila e tentativas não substituem monitor externo da máquina. A UI mostra falhas e tentativas esgotadas.
+
+## Estatísticas e avaliação
+
+A API de análise usa liquidações dentro do período escolhido. Agrupamento por hora usa a hora de entrada na Bahia; curva diária usa o dia da liquidação. ROI = resultado/entradas. Ranking exige pelo menos 20 liquidações por faixa e lucro positivo, escolhendo maior ROI. É uma descrição do histórico, sem ajustar parâmetros nem recomendar lucro futuro.
+
+O backtest é separado do diário conectado. Usa OHLC e pagamento fixo, simula entrada na abertura seguinte e não aplica calendário, limites diários ou latência. Últimos 30% do CSV são o trecho de avaliação, mantendo regras fixas. Não inserir resultados desse modelo nas tabelas de ordens ou nas métricas de conta real.
+
+## APIs principais
+
+| Grupo | Rotas |
+|---|---|
+| Sessão | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `PUT /api/auth/password` |
+| Contas | `GET /api/accounts`, `PUT /api/accounts/{demo|real}`, `POST /api/mode`, `POST /api/connect` |
+| Motor | `GET /api/status`, `PUT /api/settings`, `POST /api/start`, `POST /api/stop` |
+| Estatísticas | `GET /api/analytics?days=30`, `GET /api/orders?limit=100&offset=0`, `GET /api/export` |
+| Telegram | `GET /api/telegram`, `PUT /api/telegram`, `POST /api/telegram/test` |
+| Mercado/testes | `GET /api/symbols`, `POST /api/backtest`, `GET /api/report` |
+| Serviço | `GET /health` sem dados privados |
+
+## Limites atuais
+
+Um operador/uma instância; não implementar múltiplos workers sem redesenhar coordenação. SQLite é o banco do sistema, não MySQL do aaPanel. Não há provedor de notícias contratado ou dados históricos reais embutidos. Nenhuma credencial real foi fornecida e não houve ordem autenticada na entrega. Inspeção visual e build no ambiente de destino precisam ser confirmados conforme `VALIDACAO.md`.

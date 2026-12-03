@@ -1,0 +1,282 @@
+"""Experimental rules and durable order journal. No claim of profitability."""
+from __future__ import annotations
+import csv
+import io
+import json
+import math
+import sqlite3
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+TZ = ZoneInfo('America/Bahia')
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    symbol: str = Field(default='frxEURUSD', pattern=r'^\w{2,30}$')
+    stake: float = Field(default=1, ge=0.35, le=100)
+    fast: int = Field(default=9, ge=2, le=50)
+    slow: int = Field(default=21, ge=3, le=100)
+    duration_minutes: int = Field(default=5, ge=1, le=60)
+    daily_loss_limit: float = Field(default=5, ge=0.35, le=10000)
+    daily_profit_limit: float = Field(default=5, gt=0, le=10000)
+    max_trades: int = Field(default=10, ge=1, le=500)
+    max_consecutive_losses: int = Field(default=3, ge=1, le=20)
+    min_payout: float = Field(default=0.8, ge=0.1, le=2)
+    news_filter: bool = False
+    allowed_hours: list[int] = Field(default_factory=lambda:list(range(24)), min_length=1, max_length=24)
+    cooldown_seconds: int = Field(default=60, ge=0, le=86400)
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if self.fast >= self.slow:
+            raise ValueError('A média rápida deve ser menor que a lenta.')
+        if self.stake > self.daily_loss_limit:
+            raise ValueError('O valor da entrada supera o limite de perdas.')
+        if len(set(self.allowed_hours)) != len(self.allowed_hours) or any(h < 0 or h > 23 for h in self.allowed_hours):
+            raise ValueError('Horários devem ser horas únicas de 0 a 23.')
+        return self
+
+
+class Candle(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+    epoch: int = Field(ge=0)
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if self.low > min(self.open, self.close) or self.high < max(self.open, self.close) or self.low > self.high:
+            raise ValueError('OHLC inconsistente.')
+        return self
+
+
+def ema(values: list[float], length: int) -> list[float]:
+    if not values:
+        return []
+    out = [values[0]]
+    alpha = 2 / (length + 1)
+    for value in values[1:]:
+        out.append(alpha * value + (1 - alpha) * out[-1])
+    return out
+
+
+def signal(candles: list[Candle], settings: Settings) -> str | None:
+    """EMA crossing confirmed on a CLOSED minute, with 14-period RSI filter."""
+    if len(candles) < settings.slow * 3 + 2:
+        return None
+    closes = [c.close for c in candles]
+    fast, slow = ema(closes, settings.fast), ema(closes, settings.slow)
+    moves = [b - a for a, b in zip(closes[-15:-1], closes[-14:])]
+    gains = sum(max(x, 0) for x in moves) / 14
+    losses = sum(max(-x, 0) for x in moves) / 14
+    rsi = 50 if gains == losses == 0 else (100 if losses == 0 else 100 - 100 / (1 + gains / losses))
+    if fast[-2] <= slow[-2] and fast[-1] > slow[-1] and 50 < rsi < 70:
+        return 'CALL'
+    if fast[-2] >= slow[-2] and fast[-1] < slow[-1] and 30 < rsi < 50:
+        return 'PUT'
+    return None
+
+
+def day_start(now: float) -> float:
+    return datetime.fromtimestamp(now, TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+class Journal:
+    def __init__(self, path: str):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript('''
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS orders(
+          id INTEGER PRIMARY KEY, account TEXT NOT NULL, symbol TEXT NOT NULL,
+          candle INTEGER NOT NULL, direction TEXT NOT NULL, stake REAL NOT NULL,
+          created REAL NOT NULL, status TEXT NOT NULL, contract_id TEXT,
+          profit REAL, settled REAL, UNIQUE(account,symbol,candle));
+        CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, created REAL NOT NULL, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, created REAL NOT NULL, value TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS unique_contract ON orders(contract_id) WHERE contract_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+        ''')
+        columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
+        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''")]:
+            if name not in columns:
+                self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
+        self.account = None
+        self.mode = 'demo'
+        self.currency = ''
+        self.db.commit()
+
+    def config(self) -> Settings:
+        row = self.db.execute('SELECT value FROM config WHERE id=?',(2 if self.mode == 'real' else 1,)).fetchone()
+        return Settings.model_validate_json(row['value']) if row else Settings()
+
+    def save_config(self, config: Settings):
+        self.db.execute('INSERT OR REPLACE INTO config VALUES(?,?)', (2 if self.mode == 'real' else 1,config.model_dump_json()))
+        self.db.commit()
+
+    def log(self, message: str):
+        self.db.execute('INSERT INTO logs(created,message) VALUES(?,?)', (time.time(), message))
+        self.db.execute('DELETE FROM logs WHERE id < (SELECT COALESCE(MAX(id),0)-1000 FROM logs)')
+        self.db.commit()
+
+    def unresolved(self):
+        return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
+
+    def reserve(self, account, config, candle, direction):
+        cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency)
+            VALUES(?,?,?,?,?,?,'pending',?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency))
+        self.db.commit()  # journal BEFORE any buy request; survives process termination
+        return cur.lastrowid
+
+    def update(self, order_id, **kwargs):
+        if not kwargs or not set(kwargs) <= {'status', 'contract_id', 'profit', 'settled','stake'}:
+            raise ValueError('Campos inválidos.')
+        self.db.execute('UPDATE orders SET ' + ','.join(k+'=?' for k in kwargs) + ' WHERE id=?', (*kwargs.values(), order_id))
+        self.db.commit()
+
+    def metrics(self, now=None):
+        start = day_start(now if now is not None else time.time())
+        scope, params = self.scope()
+        rows = [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled'"+scope+" ORDER BY id DESC",params)]
+        today = [r for r in rows if r['settled'] >= start]
+        loss_run = 0
+        for row in rows:
+            if row['profit'] < 0:
+                loss_run += 1
+            else:
+                break
+        attempts = self.db.execute("SELECT COUNT(*) FROM orders WHERE created>=? AND status!='rejected'"+scope, (start,*params)).fetchone()[0]
+        confirmed = self.db.execute("SELECT COALESCE(SUM(stake),0) FROM orders WHERE created>=? AND status IN ('open','settled')"+scope,(start,*params)).fetchone()[0]
+        return dict(pnl=round(sum(r['profit'] for r in today), 4),
+                    gross_loss=round(sum(-min(r['profit'], 0) for r in today), 4),
+                    trades=attempts, settled=len(today), wins=sum(r['profit'] > 0 for r in today),
+                    losses=sum(r['profit'] < 0 for r in today), ties=sum(r['profit'] == 0 for r in today),
+                    staked=round(confirmed,4), gross_gain=round(sum(max(r['profit'],0) for r in today),4),
+                    returned=round(sum(r['stake']+r['profit'] for r in today),4), consecutive_losses=loss_run)
+
+    def scope(self):
+        if self.account is None:
+            return '', ()
+        return ' AND account=? AND mode=?', (self.account,self.mode)
+
+    def integration(self, name, default=None):
+        row=self.db.execute('SELECT value FROM integrations WHERE name=?',(name,)).fetchone()
+        return json.loads(row['value']) if row else default
+
+    def save_integration(self,name,value):
+        self.db.execute('INSERT OR REPLACE INTO integrations VALUES(?,?)',(name,json.dumps(value)))
+        self.db.commit()
+
+    def risk_reason(self, config: Settings, now=None):
+        if self.unresolved():
+            return 'Existe uma operação aberta ou aguardando conferência.'
+        m = self.metrics(now)
+        if m['gross_loss'] + config.stake > config.daily_loss_limit + 1e-9:
+            return 'Limite diário de perdas atingido para a próxima entrada.'
+        if m['pnl'] >= config.daily_profit_limit:
+            return 'Meta diária atingida; novas entradas suspensas.'
+        if m['trades'] >= config.max_trades:
+            return 'Quantidade máxima de operações do dia atingida.'
+        if m['consecutive_losses'] >= config.max_consecutive_losses:
+            return 'Limite de perdas consecutivas atingido.'
+        return None
+
+    def history(self, limit=100, offset=0):
+        scope,params=self.scope()
+        return [dict(x) for x in self.db.execute('SELECT * FROM orders WHERE 1=1'+scope+' ORDER BY id DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
+
+    def analytics(self, days=30, now=None):
+        now=time.time() if now is None else now
+        start=day_start(now)-(days-1)*86400
+        scope,params=self.scope()
+        rows=[dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled' AND settled>=?"+scope+' ORDER BY settled,id',(start,*params))]
+        # Never add monetary amounts from different currencies. Legacy blank currencies are separate.
+        if self.currency:
+            rows=[r for r in rows if r['currency']==self.currency]
+        currencies={r['currency'] for r in rows}
+        if len(currencies)>1:
+            raise ValueError('Selecione uma conta e moeda antes de agregar resultados.')
+        hours=[dict(hour=h,trades=0,wins=0,losses=0,ties=0,staked=0.0,pnl=0.0) for h in range(24)]
+        equity,peak,drawdown=0.0,0.0,0.0
+        daily={}
+        for r in rows:
+            h=hours[datetime.fromtimestamp(r['created'],TZ).hour]
+            h['trades']+=1;h['staked']+=r['stake'];h['pnl']+=r['profit']
+            h['wins' if r['profit']>0 else 'losses' if r['profit']<0 else 'ties']+=1
+            equity+=r['profit'];peak=max(peak,equity);drawdown=max(drawdown,peak-equity)
+            day=datetime.fromtimestamp(r['settled'],TZ).strftime('%Y-%m-%d')
+            d=daily.setdefault(day,dict(day=day,pnl=0.0,trades=0,equity=0.0))
+            d['pnl']+=r['profit'];d['trades']+=1;d['equity']=round(equity,4)
+        for h in hours:
+            h['pnl']=round(h['pnl'],4);h['staked']=round(h['staked'],4)
+            h['roi']=round(100*h['pnl']/h['staked'],2) if h['staked'] else 0
+            h['win_rate']=round(100*h['wins']/h['trades'],2) if h['trades'] else 0
+            h['eligible']=h['trades']>=20
+        eligible=[h for h in hours if h['eligible'] and h['pnl']>0]
+        best=max(eligible,key=lambda h:(h['roi'],h['trades'])) if eligible else None
+        stake=sum(r['stake'] for r in rows)
+        return dict(days=days,account=self.account,mode=self.mode,currency=self.currency or (next(iter(currencies)) if currencies else ''),
+            trades=len(rows),wins=sum(r['profit']>0 for r in rows),losses=sum(r['profit']<0 for r in rows),ties=sum(r['profit']==0 for r in rows),
+            staked=round(stake,4),pnl=round(equity,4),gross_gain=round(sum(max(r['profit'],0) for r in rows),4),
+            gross_loss=round(sum(-min(r['profit'],0) for r in rows),4),returned=round(stake+equity,4),roi=round(100*equity/stake,2) if stake else 0,
+            max_drawdown=round(drawdown,4),hours=hours,best_hour=best,daily=list(daily.values()),
+            note='Horário de entrada na Bahia. Ranking descritivo por ROI; mínimo 20 operações liquidadas por hora e resultado positivo. Não prevê ganhos futuros. Empates incluem devoluções sem lucro.')
+
+
+def parse_csv(text: str) -> list[Candle]:
+    reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
+    rows = [Candle.model_validate(r) for r in reader]
+    if not 200 <= len(rows) <= 100000:
+        raise ValueError('Envie entre 200 e 100.000 velas de um minuto.')
+    if any(b.epoch - a.epoch != 60 for a, b in zip(rows, rows[1:])):
+        raise ValueError('O CSV deve estar em ordem, sem duplicações ou lacunas de um minuto. Separe sessões com interrupções.')
+    if any(c.epoch % 60 for c in rows):
+        raise ValueError('Os horários devem marcar o início de cada minuto (epoch em segundos).')
+    return rows
+
+
+def backtest(rows: list[Candle], config: Settings, payout: float = 0.8) -> dict:
+    """Fixed rules, final 30% holdout, next-bar entry. A simplified model, NOT broker fills."""
+    if not math.isfinite(payout) or not 0.1 <= payout <= 2:
+        raise ValueError('Pagamento simulado inválido.')
+    start = max(int(len(rows) * 0.7), config.slow * 3 + 2)
+    deals, next_entry = [], start
+    for i in range(start, len(rows) - config.duration_minutes + 1):
+        if i < next_entry:
+            continue
+        direction = signal(rows[max(0, i-500):i], config)
+        if not direction:
+            continue
+        entry = rows[i].open
+        exit_price = rows[i + config.duration_minutes - 1].close
+        move = exit_price - entry
+        won = move > 0 if direction == 'CALL' else move < 0
+        profit = 0.0 if move == 0 else config.stake * (payout if won else -1)
+        deals.append(dict(epoch=rows[i].epoch, direction=direction, profit=round(profit, 6)))
+        next_entry = i + config.duration_minutes
+    wins = sum(d['profit'] > 0 for d in deals)
+    losses = sum(d['profit'] < 0 for d in deals)
+    n = wins + losses
+    p = wins / n if n else 0
+    z = 1.96
+    lower = ((p + z*z/(2*n) - z*math.sqrt(p*(1-p)/n + z*z/(4*n*n))) / (1+z*z/n)) if n else 0
+    equity, peak, drawdown = 0.0, 0.0, 0.0
+    for d in deals:
+        equity += d['profit']; peak = max(peak, equity); drawdown = max(drawdown, peak-equity)
+    return dict(strategy='EMA + RSI experimental', validation='Não comprovada',
+                model='Aproximação OHLC, sem filtros de notícias nem limites diários; pagamento fixo, entrada na abertura seguinte, sem atraso; empate devolve a entrada.',
+                holdout_start=rows[start].epoch if start < len(rows) else None,
+                candles=len(rows), holdout_fraction=0.3, trades=len(deals), wins=wins, losses=losses,
+                ties=len(deals)-n, win_rate=round(p*100, 2),
+                break_even=round(100/(1+payout), 2), wilson_lower=round(lower*100, 2),
+                confidence_note='Wilson 95% descritivo; operações podem ser dependentes. Não demonstra lucro futuro.',
+                payout=payout, stake=config.stake, pnl=round(equity, 4), max_drawdown=round(drawdown,4),
+                deals=deals[-200:], settings=config.model_dump())

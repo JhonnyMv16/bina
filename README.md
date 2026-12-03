@@ -1,1 +1,123 @@
-# bina
+# BINA — centro de operações Deriv
+
+Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no banco e alertas Telegram. Projeto privado preparado para instalação no aaPanel.
+
+**A estratégia incluída é experimental e não tem rentabilidade comprovada.** A implementação da integração não significa que houve validação de lucro ou execução na sua conta. O sistema inicia parado, inclusive depois de reiniciar o servidor.
+
+## Recursos
+
+- Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
+- Dashboard com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
+- Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
+- Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
+- Cadastro de credenciais Deriv no painel, tokens criptografados, alternância de conta e confirmação explícita antes de iniciar em real.
+- Valor fixo, uma operação por vez, pagamento mínimo, intervalos entre entradas e horários permitidos.
+- Limites de perdas brutas, número de entradas, sequência de perdas e meta diária.
+- Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
+- Reconexão automática, sem retomar compras sozinha. Monitoramento de saldo/conexão também com o motor parado.
+- Página Telegram: ativar categorias, cadastrar bot e chat, enviar teste e consultar estado das entregas.
+- Fila de notificações persistente, até cinco tentativas, independente do motor de operações.
+- Exportação CSV, avaliação histórica por arquivo e relatório JSON.
+- Backup consistente do banco e da chave de criptografia pelo terminal.
+
+## Instalação no aaPanel
+
+O passo a passo com **Python + Supervisor** e a alternativa **Docker Compose** estão em [docs/AAPANEL.md](docs/AAPANEL.md).
+
+No terminal do aaPanel, após configurar acesso ao repositório privado:
+
+```bash
+cd /www/wwwroot
+git clone git@github.com:JhonnyMv16/bina.git
+cd bina
+bash deploy/prepare-aapanel.sh python3.12
+```
+
+Depois configure um processo do Supervisor com o comando:
+
+```bash
+/bin/bash /www/wwwroot/bina/deploy/start.sh
+```
+
+Use o diretório de execução `/www/wwwroot/bina`, **um processo** e um usuário sem privilégios com permissão na pasta do projeto. Configure um site de proxy com HTTPS apontando para `http://127.0.0.1:8080`. O nome do binário Python no seu aaPanel pode diferir; informe o caminho correto ao script.
+
+O instalador não instala Python, não muda outros sites e não altera o firewall. Requer Python 3.12+ com `venv`, `pip`, OpenSSL/scrypt e acesso aos pacotes Python. Se preferir Docker:
+
+```bash
+python3 configure.py
+docker compose up -d --build
+```
+
+O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Contas e segurança**, ou use a recuperação local. Não existe senha fixa distribuída no código.
+
+`COOKIE_SECURE=true` é o padrão: o login deve ser acessado por HTTPS. Para desenvolvimento local isolado, pode usar `COOKIE_SECURE=false`; não use essa opção em um site público.
+
+## Primeira configuração
+
+1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
+2. Em **Contas e segurança**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
+3. Clique em **Conectar Deriv**. Confirme saldo, moeda, ativo e parâmetros antes de iniciar.
+4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
+5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
+
+A conta real é configurada separadamente. O endereço retornado pela Deriv deve corresponder exatamente ao modo selecionado. Trocar conta exige motor parado e ausência de ordens pendentes. Selecionar ou conectar uma conta real não inicia compras; iniciar o motor real exige confirmação explícita no painel.
+
+A disponibilidade de produtos, ativos, moeda, valores e vencimentos depende da conta e região. A API pode recusar operações que não sejam permitidas. Consulte os [termos da Deriv](https://deriv.com/terms-and-conditions) e o [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com).
+
+## Como as estatísticas são calculadas
+
+| Campo | Significado |
+|---|---|
+| Saldo disponível | Última consulta da conta na Deriv, com horário da consulta; não é calculado pelo painel |
+| Total apostado | Soma das entradas liquidadas no período escolhido |
+| Ganhos | Soma dos resultados líquidos positivos |
+| Perdas | Valor absoluto da soma dos resultados negativos |
+| Empates | Resultados líquidos zero, incluindo devoluções sem lucro |
+| Total retornado | Entradas liquidadas + resultado líquido, portanto inclui o capital devolvido |
+| ROI | Resultado líquido dividido pelo total apostado |
+| Queda máxima | Maior recuo do resultado acumulado no período, iniciando em zero |
+| Melhor horário observado | Maior ROI positivo entre horas com pelo menos 20 liquidações, agrupadas pela hora de entrada na Bahia |
+
+O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não houver amostra mínima positiva, nenhum horário é anunciado como melhor. Os limites do dia usam o fuso `America/Bahia`. Operações de fora deste robô não entram nessas estatísticas; use contas dedicadas. Saldos antigos continuam identificados pelo horário da última consulta quando a conexão cai.
+
+## Estratégia e avaliação
+
+Regra inicial: EMA 9/21 com cruzamento confirmado em vela fechada de um minuto e RSI simples de 14 períodos. Alta com RSI entre 50 e 70; baixa entre 30 e 50. Vencimento inicial de 5 minutos e valor fixo de 1 unidade da moeda da conta. Sem martingale.
+
+Só considera velas completas e histórico recente contínuo. Descarta entradas mais de 12 segundos atrasadas após o fechamento. Um relógio da VPS mais de 10 segundos divergente da Deriv suspende o motor. Mantenha sincronização de horário ativa.
+
+A avaliação CSV exige `epoch,open,high,low,close`, entre 200 e 100.000 velas contínuas de um minuto em ordem. A decisão usa somente dados anteriores à entrada; a execução é aproximada pela abertura seguinte. Avalia as regras fixas nos últimos 30% do arquivo, sem otimização automática.
+
+**Limitações do backtest:** OHLC não reproduz ticks, execução, recusas, atrasos ou pagamentos variáveis. O pagamento é fixo informado pelo usuário, empate devolve entrada, e os limites diários/filtro de notícias não são aplicados nesse modelo. Não é uma reprodução exata do robô conectado. Reutilizar o mesmo trecho para ajustar regras invalida a ideia de amostra independente. O intervalo de Wilson exibido é apenas descritivo e não comprova lucro futuro.
+
+## Calendário externo
+
+O sistema não vem com um provedor de notícias contratado. A variável `CALENDAR_URL` aceita uma fonte HTTPS normalizada:
+
+```json
+{"updated_at":1796304000,"events":[{"title":"Evento de exemplo","at":1796307600,"symbols":["frxEURUSD"]}]}
+```
+
+Substitua os horários de exemplo por epochs atuais, em segundos UTC. `updated_at` deve ter no máximo seis horas de atraso; eventos com `symbols: []` afetam todos os ativos. O adaptador do seu provedor deve selecionar eventos relevantes e mapear os símbolos. Não presuma que índices sintéticos seguem notícias econômicas.
+
+Ao ativar o filtro, a fonte é consultada durante a análise, no máximo uma vez por minuto. Fonte inválida ou indisponível bloqueia novas entradas. Cada evento bloqueia 15 minutos antes e depois. Não há interpretação automática de manchetes nem previsão direcional por IA.
+
+## Documentação
+
+- [Instalação e operação no aaPanel](docs/AAPANEL.md)
+- [Arquitetura para desenvolvedores e IAs](docs/ARQUITETURA.md)
+- [Instruções para agentes de IA](AGENTS.md)
+- [Validação e limitações da entrega](docs/VALIDACAO.md)
+
+## Testes
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -v
+node --check app/static/app.js
+node --check app/static/login.js
+bash -n deploy/start.sh deploy/prepare-aapanel.sh
+```
+
+Há testes de autenticação, separação demo/real, estatísticas, fila Telegram e regras de execução. Não utilizam tokens reais nem enviam operações ou mensagens reais. O workflow do GitHub inclui build Docker e testes; confirme o resultado da execução na aba Actions.

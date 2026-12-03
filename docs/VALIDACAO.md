@@ -1,0 +1,29 @@
+# Validação da versão 2.0.0
+
+Data: 03/12/2026.
+
+## Verificado neste ambiente
+
+- 35 testes Python (`unittest`) passaram.
+- Sintaxe de `app/static/app.js` e `login.js` validada com `node --check`.
+- Scripts de instalação/inicialização validados com `bash -n`.
+- Código Python compilado sem erros de sintaxe.
+- HTML inspecionado estruturalmente: IDs únicos e nenhuma referência estática do JavaScript a um ID inexistente.
+- API testada localmente: login/logout, cookies, proteção das rotas, cadastro/alternância de conta, configuração Telegram, upload CSV, relatório e exportação.
+- Banco antigo recebe colunas novas sem apagar histórico; dados privados não são incluídos no Git.
+
+Os testes abrangem respostas de compra perdidas, persistência de pendência, duplicação de intenção, limite de perdas, horário da Bahia, filtros externos, pausa durante proposta, recusa explícita e exclusão de dados futuros na avaliação. Também verificam senha com salt, sessões por hash/revogação, rate limit, modo da URL oficial, separação monetária e fila Telegram.
+
+## O que esses testes não comprovam
+
+As respostas Deriv e Telegram nos testes são simuladas. Não houve envio de operação autenticada, movimentação de conta real ou mensagem real. Dados do backtest dos testes são sintéticos e não demonstram rentabilidade.
+
+Não há token do usuário, VPS configurada, domínio HTTPS ou provedor de calendário configurado. A conexão externa e as condições dos contratos precisam ser verificadas em demo na instalação final.
+
+A inspeção visual em navegador não foi concluída: o navegador local estava indisponível e o download foi bloqueado. O CSS contém layouts responsivos e foram verificadas estrutura/sintaxe, mas isso não substitui uma conferência visual no celular.
+
+Não há Docker neste ambiente. O workflow do GitHub foi preparado para executar testes e build Docker; o estado do workflow deve ser consultado em Actions, sem presumir aprovação. A instalação real no aaPanel não foi realizada.
+
+## Antes da utilização com dinheiro real
+
+Validar a conexão demo, ativo/vencimento/pagamento, envio e liquidação, pause, perda de rede, limites, restauração de backup e recebimento Telegram na VPS. A estratégia permanece experimental. Nenhum resultado lucrativo real foi fornecido ou comprovado.

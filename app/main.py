@@ -1,0 +1,298 @@
+from __future__ import annotations
+import asyncio
+import contextlib
+import csv
+import fcntl
+import io
+import json
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,Form,Query
+from fastapi.responses import FileResponse,JSONResponse,RedirectResponse,Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel,ConfigDict
+from .broker import Deriv,BrokerError
+from .core import Journal,Settings,parse_csv,backtest
+from .engine import Engine,Calendar
+from .integrations import Vault,Telegram,TelegramInput,AccountInput
+from .auth import Auth,COOKIE,LoginInput,PasswordInput
+
+ROOT=Path(__file__).parent
+DATA=Path(os.getenv('DATA_DIR','data'))
+
+
+def secure_cookie(): return os.getenv('COOKIE_SECURE','true').lower()!='false'
+
+
+async def admin(request:Request):
+    user=request.app.state.auth.user(request.cookies.get(COOKIE))
+    if not user: raise HTTPException(401,'Entre na sua conta para continuar.')
+    return user
+
+
+def make_broker(journal,vault,mode):
+    c=journal.integration('account_'+mode,{})
+    broker=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),mode)
+    journal.mode=mode;journal.account=broker.account;journal.currency=c.get('currency','')
+    return broker
+
+
+@asynccontextmanager
+async def lifespan(app):
+    DATA.mkdir(parents=True,exist_ok=True)
+    lock=(DATA/'instance.lock').open('w')
+    try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: raise RuntimeError('Use somente um processo/worker por banco.') from None
+    journal=Journal(str(DATA/'robot.sqlite3'));vault=Vault(DATA)
+    if not journal.integration('account_demo') and os.getenv('DERIV_APP_ID') and os.getenv('DERIV_TOKEN'):
+        journal.save_integration('account_demo',dict(app_id=os.getenv('DERIV_APP_ID'),account_id=os.getenv('DERIV_ACCOUNT_ID',''),token_encrypted=vault.encrypt(os.getenv('DERIV_TOKEN'))))
+    mode=journal.integration('selected_mode','demo')
+    if mode not in ('demo','real'): mode='demo'
+    broker=make_broker(journal,vault,mode)
+    app.state.vault=vault
+    app.state.auth=Auth(journal)
+    app.state.telegram=Telegram(journal,vault)
+    app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL','')),app.state.telegram)
+    journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
+    tasks=[asyncio.create_task(app.state.engine.run()),asyncio.create_task(app.state.telegram.run())]
+    try: yield
+    finally:
+        app.state.engine.running=False
+        for task in tasks:task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):await task
+        await app.state.engine.broker.close()
+        journal.db.close();lock.close()
+
+
+app=FastAPI(title='BINA · Robô Deriv',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+
+
+@app.middleware('http')
+async def protect(request:Request,call_next):
+    if request.method in {'POST','PUT','DELETE','PATCH'} and request.headers.get('X-Robot-Request')!='1':
+        return JSONResponse({'detail':'Requisição inválida.'},status_code=403)
+    try: length=int(request.headers.get('content-length','0') or '0')
+    except ValueError:return JSONResponse({'detail':'Tamanho inválido.'},status_code=400)
+    if length>9_000_000:return JSONResponse({'detail':'Limite de upload excedido.'},status_code=413)
+    response=await call_next(request)
+    response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'same-origin',
+      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'"})
+    if secure_cookie():response.headers['Strict-Transport-Security']='max-age=31536000'
+    return response
+
+
+@app.exception_handler(BrokerError)
+async def broker_error(request,exc):return JSONResponse({'detail':str(exc)},status_code=400)
+
+
+@app.exception_handler(ValueError)
+async def bad_value(request,exc):return JSONResponse({'detail':str(exc)[:400]},status_code=400)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros inválidos. Confira os campos e intervalos.'},status_code=422)
+
+
+@app.get('/health')
+async def health():return {'ok':True,'version':'2.0.0'}
+
+
+@app.get('/login')
+async def login_page():return FileResponse(ROOT/'static/login.html')
+
+
+@app.get('/')
+@app.get('/settings')
+@app.get('/telegram')
+async def page(request:Request):
+    if not app.state.auth.user(request.cookies.get(COOKIE)):return RedirectResponse('/login',status_code=303)
+    return FileResponse(ROOT/'static/index.html')
+
+
+@app.post('/api/auth/login')
+async def login(data:LoginInput,request:Request):
+    try:token=app.state.auth.login(data.username,data.password,request.client.host if request.client else 'unknown')
+    except ValueError as exc:
+        return JSONResponse({'detail':str(exc)},status_code=429 if str(exc).startswith('Muitas') else 401)
+    response=JSONResponse({'ok':True})
+    response.set_cookie(COOKIE,token,httponly=True,secure=secure_cookie(),samesite='strict',max_age=43200,path='/')
+    app.state.engine.journal.log('Login realizado no painel administrativo.')
+    return response
+
+
+@app.post('/api/auth/logout')
+async def logout(request:Request):
+    app.state.auth.logout(request.cookies.get(COOKIE));response=JSONResponse({'ok':True});response.delete_cookie(COOKIE,path='/');return response
+
+
+@app.get('/api/auth/me')
+async def me(user=Depends(admin)):return {'username':user['username']}
+
+
+@app.put('/api/auth/password')
+async def change_password(data:PasswordInput,user=Depends(admin)):
+    app.state.auth.password(user['id'],data.current_password,data.new_password)
+    app.state.engine.journal.log('Senha do administrador alterada; sessões anteriores invalidadas.')
+    response=JSONResponse({'ok':True});response.delete_cookie(COOKIE,path='/');return response
+
+
+@app.get('/api/status',dependencies=[Depends(admin)])
+async def status():
+    e=app.state.engine
+    logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
+    r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
+    return dict(version='2.0.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+        configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
+        last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
+        strategy='EMA + RSI · experimental, não comprovada',config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
+        trades=e.journal.history(),candles=e.candles,signal=e.last_signal,calendar=e.calendar.status(),logs=logs,
+        unresolved=len(e.journal.unresolved()),report=json.loads(r['value']) if r else None)
+
+
+@app.get('/api/accounts',dependencies=[Depends(admin)])
+async def accounts():
+    j=app.state.engine.journal
+    return {mode:{k:v for k,v in {**j.integration('account_'+mode,{}),'token_configured':bool(j.integration('account_'+mode,{}).get('token_encrypted'))}.items() if k!='token_encrypted'} for mode in ('demo','real')}
+
+
+@app.put('/api/accounts/{mode}',dependencies=[Depends(admin)])
+async def account_save(mode:Literal['demo','real'],data:AccountInput):
+    e=app.state.engine;j=e.journal
+    async with e.gate:
+        if e.running or j.unresolved():raise ValueError('Pare o robô e liquide as operações antes de alterar contas.')
+        old=j.integration('account_'+mode,{})
+        changed=old.get('app_id')!=data.app_id or old.get('account_id')!=data.account_id
+        if not data.token and (changed or not old.get('token_encrypted')):raise ValueError('Informe o token ao configurar ou trocar uma conta.')
+        value=dict(app_id=data.app_id,account_id=data.account_id,token_encrypted=app.state.vault.encrypt(data.token) if data.token else old['token_encrypted'])
+        if not changed:value['currency']=old.get('currency','')
+        j.save_integration('account_'+mode,value)
+        if mode==e.broker.mode:
+            await e.broker.close();e.broker=make_broker(j,app.state.vault,mode)
+            e.reconnect_needed=False;e.candles=[];e.last_candle=None;e.last_balance_at=None;e.last_signal=None
+            e.reason='Conta salva. Clique em Conectar Deriv.'
+        j.log(f'Configuração da conta {mode} atualizada. Token protegido e oculto no painel.')
+    return {'ok':True}
+
+
+class ModeInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    mode:Literal['demo','real']
+
+
+@app.post('/api/mode',dependencies=[Depends(admin)])
+async def switch_mode(data:ModeInput):
+    e=app.state.engine
+    async with e.gate:
+        if e.running or e.journal.unresolved():raise ValueError('Pare o robô e liquide/confira as operações antes de trocar a conta.')
+        if not e.journal.integration('account_'+data.mode):raise ValueError('Configure a conta escolhida na página Contas e segurança.')
+        await e.broker.close()
+        e.broker=make_broker(e.journal,app.state.vault,data.mode)
+        e.journal.save_integration('selected_mode',data.mode)
+        e.reconnect_needed=False;e.last_candle=None;e.candles=[];e.last_signal=None;e.last_balance_at=None
+        e.reason=f'Conta {data.mode} selecionada. Conecte para consultar o saldo; o robô permanece parado.'
+        e.journal.log(e.reason);e.notify('connection',e.reason)
+    return {'mode':data.mode}
+
+
+@app.post('/api/connect',dependencies=[Depends(admin)])
+async def connect():
+    e=app.state.engine
+    async with e.gate:
+        if e.running:raise ValueError('Pare o robô antes de reconectar.')
+        try:await e.broker.open()
+        except BrokerError:
+            e.notify('errors','Falha ao conectar à conta. Confira credenciais e rede.',key='connect-error:'+e.broker.account)
+            raise
+        e.reconnect_needed=False;e.last_heartbeat=0;e.last_balance_at=time.time();e.journal.currency=e.broker.currency
+        c=e.journal.integration('account_'+e.broker.mode,{})
+        c['currency']=e.broker.currency;e.journal.save_integration('account_'+e.broker.mode,c)
+        e.reason=f'Conta {e.broker.mode} conectada. O robô está parado.'
+        e.journal.log(e.reason);e.notify('connection',e.reason)
+        await e.settle()
+    return {'connected':True}
+
+
+@app.get('/api/symbols',dependencies=[Depends(admin)])
+async def symbols():return await app.state.engine.broker.symbols()
+
+
+@app.put('/api/settings',dependencies=[Depends(admin)])
+async def settings(config:Settings):
+    e=app.state.engine
+    async with e.gate:
+        if e.running or e.journal.unresolved():raise ValueError('Pare o robô e aguarde a liquidação antes de alterar parâmetros.')
+        e.journal.save_config(config);e.last_candle=None;e.journal.log(f'Parâmetros da conta {e.broker.mode} atualizados.')
+    return config
+
+
+class StartInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    confirm_real:bool=False
+
+
+@app.post('/api/start',dependencies=[Depends(admin)])
+async def start(data:StartInput=StartInput()):
+    await app.state.engine.start(confirm_real=data.confirm_real);return {'running':True}
+
+
+@app.post('/api/stop',dependencies=[Depends(admin)])
+async def stop():await app.state.engine.stop();return {'running':False}
+
+
+@app.get('/api/analytics',dependencies=[Depends(admin)])
+async def analytics(days:int=Query(default=30,ge=1,le=365)):
+    return app.state.engine.journal.analytics(days)
+
+
+@app.get('/api/orders',dependencies=[Depends(admin)])
+async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
+    return app.state.engine.journal.history(limit,offset)
+
+
+@app.get('/api/export',dependencies=[Depends(admin)])
+async def export():
+    stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled']
+    writer=csv.DictWriter(stream,fieldnames=fields,extrasaction='ignore');writer.writeheader()
+    for row in app.state.engine.journal.history(100000):writer.writerow(row)
+    return Response('\ufeff'+stream.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=bina-operacoes.csv'})
+
+
+@app.get('/api/telegram',dependencies=[Depends(admin)])
+async def telegram_config():return app.state.telegram.public()
+
+
+@app.put('/api/telegram',dependencies=[Depends(admin)])
+async def telegram_save(data:TelegramInput):
+    app.state.telegram.save(data);app.state.engine.journal.log('Preferências do Telegram atualizadas.');return app.state.telegram.public()
+
+
+@app.post('/api/telegram/test',dependencies=[Depends(admin)])
+async def telegram_test():await app.state.telegram.test();return {'ok':True}
+
+
+@app.post('/api/backtest',dependencies=[Depends(admin)])
+async def test(file:UploadFile=File(...),payout:float=Form(0.8)):
+    raw=await file.read(8_000_001)
+    if len(raw)>8_000_000:raise ValueError('CSV excede 8 MB.')
+    e=app.state.engine
+    if e.running:raise ValueError('Pare o robô antes de avaliar o histórico.')
+    try:rows=parse_csv(raw.decode('utf-8-sig'))
+    except Exception:raise ValueError('CSV inválido. Use epoch,open,high,low,close; de 200 a 100.000 velas contínuas de um minuto.') from None
+    report=await asyncio.to_thread(backtest,rows,e.journal.config(),payout)
+    e.journal.db.execute('INSERT INTO reports(created,value) VALUES(?,?)',(time.time(),json.dumps(report)));e.journal.db.commit()
+    return report
+
+
+@app.get('/api/report',dependencies=[Depends(admin)])
+async def report():
+    row=app.state.engine.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
+    if not row:raise HTTPException(404,'Nenhuma avaliação realizada.')
+    return JSONResponse(json.loads(row['value']),headers={'Content-Disposition':'attachment; filename=avaliacao.json'})
+
+
+app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')

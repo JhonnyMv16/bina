@@ -1,0 +1,129 @@
+"""Deriv NEW API. Exact endpoint mode must match the operator selection."""
+import asyncio
+import json
+import re
+from urllib.parse import urlsplit, parse_qs
+import httpx
+from websockets.asyncio.client import connect
+from .core import Candle
+
+REST = 'https://api.derivws.com'
+PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public'
+
+
+class BrokerError(Exception):
+    pass
+
+
+def demo_url(url: str) -> str:
+    return account_url(url,'demo')
+
+
+def account_url(url: str,mode: str) -> str:
+    p = urlsplit(url)
+    if (mode not in ('demo','real') or p.scheme != 'wss' or p.netloc != 'api.derivws.com' or
+        p.path != '/trading/v1/options/ws/'+mode or p.fragment or
+        not parse_qs(p.query).get('otp')):
+        raise BrokerError('Conexão bloqueada: o tipo de conta retornado pela Deriv difere do selecionado.')
+    return url
+
+
+class Deriv:
+    def __init__(self, app_id='', token='', account='',mode='demo'):
+        self.app_id, self.token, self.account = app_id, token, account
+        self.ws = None
+        self.authenticated_demo = False
+        self.authenticated = False
+        self.mode=mode
+        self.lock = asyncio.Lock()
+        self.req_id = 0
+        self.currency = ''
+        self.balance_value = None
+
+    @property
+    def configured(self):
+        return bool(self.app_id and self.token and self.account)
+
+    async def open(self):
+        await self.close()
+        if not self.configured or not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', self.account):
+            raise BrokerError('Configure DERIV_APP_ID, DERIV_TOKEN e DERIV_ACCOUNT_ID na VPS.')
+        try:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+                r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp',
+                    headers={'Authorization': 'Bearer '+self.token, 'Deriv-App-ID': self.app_id})
+                if r.status_code != 200:
+                    raise BrokerError(f'Autenticação Deriv recusada (HTTP {r.status_code}). Confira App ID novo, token e conta demo.')
+                url = account_url(r.json()['data']['url'],self.mode)
+            self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, max_size=2**22)
+            self.authenticated_demo = self.mode=='demo'
+            self.authenticated = True
+            await self.balance()
+        except BrokerError:
+            await self.close(); raise
+        except Exception:
+            await self.close()
+            raise BrokerError('Não foi possível conectar à conta selecionada. Verifique rede, conta e credenciais.') from None
+
+    async def close(self):
+        self.authenticated_demo = False
+        self.authenticated = False
+        if self.ws:
+            await self.ws.close()
+        self.ws = None
+
+    async def rpc(self, payload):
+        if not self.ws or not self.authenticated:
+            raise BrokerError('Conta desconectada.')
+        async with self.lock:
+            return await self._request(self.ws, payload)
+
+    async def _request(self, ws, payload):
+        self.req_id += 1
+        rid = self.req_id
+        await ws.send(json.dumps({**payload, 'req_id': rid}))
+        async with asyncio.timeout(15):
+            while True:
+                data = json.loads(await ws.recv())
+                if data.get('req_id') != rid:
+                    continue
+                if data.get('error'):
+                    code = str(data['error'].get('code', 'Desconhecido'))
+                    safe = re.sub(r'[^A-Za-z0-9_-]', '', code)[:80]
+                    raise BrokerError('Deriv recusou a solicitação: '+safe)
+                return data
+
+    async def balance(self):
+        data = (await self.rpc({'balance': 1}))['balance']
+        self.currency = data['currency']
+        self.balance_value = float(data['balance'])
+        return data
+
+    async def candles(self, symbol):
+        data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest'})
+        return [Candle.model_validate(c) for c in data.get('candles', [])]
+
+    async def proposal(self, config, direction):
+        return (await self.rpc(dict(proposal=1, amount=config.stake, basis='stake',
+            contract_type=direction, currency=self.currency, duration=config.duration_minutes,
+            duration_unit='m', underlying_symbol=config.symbol)))['proposal']
+
+    async def buy(self, proposal_id, stake):
+        if not self.authenticated:
+            raise BrokerError('A conta selecionada deve estar conectada antes da compra.')
+        return (await self.rpc({'buy': str(proposal_id), 'price': stake}))['buy']
+
+    async def contract(self, contract_id):
+        return (await self.rpc({'proposal_open_contract': 1, 'contract_id': int(contract_id)}))['proposal_open_contract']
+
+    async def symbols(self):
+        # Public connection also works before a user configures their demo credentials.
+        try:
+            async with connect(PUBLIC_WS, open_timeout=12, max_size=2**22) as ws:
+                data = await self._request(ws, {'active_symbols': 'brief'})
+                return [dict(symbol=x.get('underlying_symbol') or x.get('symbol'),
+                    name=x.get('underlying_symbol_name') or x.get('display_name') or x.get('underlying_symbol') or x.get('symbol'),
+                    market=x.get('market', ''), suspended=bool(x.get('is_trading_suspended', 0)))
+                    for x in data['active_symbols']]
+        except Exception:
+            raise BrokerError('Não foi possível carregar os ativos disponíveis na Deriv.') from None
