@@ -11,6 +11,7 @@ from .core import Journal, Settings, signal
 from datetime import datetime
 from .core import TZ
 from .strategies import StrategyStore
+from .operations import OperationStore
 
 
 class Event(BaseModel):
@@ -77,7 +78,11 @@ class Calendar:
 class Engine:
     def __init__(self, journal: Journal, broker, calendar=None, notifier=None):
         self.journal, self.broker = journal, broker
+        journal.mode=getattr(broker,"mode",journal.mode)
+        if broker.account:journal.account=broker.account
         self.strategies=StrategyStore(journal)
+        self.operations=OperationStore(journal,self.strategies)
+        self.analysis={};self.cursor=0;self.contract_checks={}
         self.evaluating=False
         self.calendar = calendar or Calendar()
         self.running = False
@@ -108,24 +113,32 @@ class Engine:
         self.journal.log(reason)
         self.notify(category,reason,key=f'{self.broker.account}:{reason}')
 
+    def reset_analysis(self):
+        self.analysis={};self.cursor=0;self.contract_checks.clear();self.candles=[];self.last_candle=None;self.last_signal=None
+    def operation_rows(self):
+        out=[]
+        for asset in self.operations.get():
+            try:meta=self.strategies.metadata(asset.strategy_id,asset.config(self.journal.config()))
+            except ValueError:meta=dict(id=asset.strategy_id,name='Estratégia/configuração inválida',version='?',error=True)
+            out.append({**asset.model_dump(),'strategy':meta,'analysis':self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None))})
+        return out
     async def start(self,confirm_real=False):
         async with self.gate:
             if self.evaluating:raise ValueError('Aguarde a avaliação histórica terminar antes de iniciar.')
-            self.strategies.get(self.strategies.selected())
-            if not self.connected:
-                raise ValueError('Conecte a conta selecionada primeiro.')
-            if getattr(self.broker,'mode','demo')=='real' and not confirm_real:
-                raise ValueError('Confirme explicitamente o início das operações em conta real.')
-            if self.journal.unresolved():
-                raise ValueError('Aguarde a liquidação ou confira a operação pendente antes de iniciar.')
-            config = self.journal.config()
-            reason = self.journal.risk_reason(config)
-            if reason:
-                raise ValueError(reason)
-            self.running = True
-            self.reason = 'Aguardando fechamento de vela e sinal da estratégia experimental.'
-            self.journal.log(f'Robô iniciado em {getattr(self.broker,"mode","demo")}. Estratégia {self.strategies.metadata(self.strategies.selected(),config)["name"]}; experimental, sem martingale.')
-            self.notify('connection','Robô iniciado. Estratégia experimental; valor fixo, sem martingale.')
+            if not self.connected:raise ValueError('Conecte a conta selecionada primeiro.')
+            if getattr(self.broker,'mode','demo')=='real' and not confirm_real:raise ValueError('Confirme explicitamente o início das operações em conta real.')
+            rows=self.journal.unresolved()
+            if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
+            assets=[a for a in self.operations.get() if a.enabled];limits=self.journal.config()
+            if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
+            for asset in assets:
+                asset.config(limits);custom=self.strategies.get(asset.strategy_id)
+                if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
+            reason=self.journal.limit_reason(limits)
+            if reason:raise ValueError(reason)
+            self.running=True;self.reason=f'Analisando {len(assets)} pares, cada um com sua estratégia.'
+            self.journal.log(self.reason+' '+', '.join(a.symbol+' → '+a.strategy_id for a in assets))
+            self.notify('connection',self.reason+' Estratégias experimentais; entradas fixas, sem martingale.')
 
     async def stop(self):
         self.running = False  # immediately prevents a buy after an in-flight proposal
@@ -136,18 +149,23 @@ class Engine:
 
     async def settle(self):
         for row in self.journal.unresolved():
-            if row['account'] != self.broker.account:
+            if row['account'] != self.broker.account or row['mode']!=getattr(self.broker,'mode','demo') or (self.broker.currency and row['currency'] and row['currency']!=self.broker.currency):
                 self.halt('Há operação pendente de outra conta. Restaure a configuração original para conferir.')
                 return
             if not row['contract_id']:
                 self.halt('Compra com confirmação incerta. Confira o extrato Deriv; não haverá reenvio automático.')
                 return
+            last_check=self.contract_checks.get(row['contract_id'])
+            if last_check is not None and time.monotonic()-last_check<10:continue
+            self.contract_checks[row['contract_id']]=time.monotonic()
             data = await self.broker.contract(row['contract_id'])
             if data.get('is_sold') in (1, True, '1'):
                 profit = float(data['profit'])
                 if not math.isfinite(profit):
                     raise ValueError('Resultado inválido da Deriv.')
                 self.journal.update(row['id'], status='settled', profit=profit, settled=time.time())
+                self.contract_checks.pop(row['contract_id'],None)
+                if row['symbol'] in self.analysis:self.analysis[row['symbol']]['reason']='Contrato liquidado. Aguardando o próximo sinal.'
                 self.journal.log(f"Contrato {row['contract_id']} liquidado: {profit:+.2f} {self.broker.currency}.")
                 outcome='GANHO' if profit>0 else 'PERDA' if profit<0 else 'EMPATE/DEVOLUÇÃO'
                 self.notify('results',f"{outcome} · {row['symbol']} · contrato {row['contract_id']}\nResultado líquido: {profit:+.2f} {self.broker.currency}",key=f"settled:{row['id']}")
@@ -155,117 +173,76 @@ class Engine:
 
     async def cycle(self):
         async with self.gate:
-            if not self.connected:
-                return
+            if not self.connected:return
             if time.time()-self.last_heartbeat>=30:
-                await self.broker.balance()
-                self.last_heartbeat=time.time()
-                self.last_balance_at=self.last_heartbeat
-                self.journal.currency=self.broker.currency
-                self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')))
-                self.journal.db.commit()
+                await self.broker.balance();self.last_heartbeat=time.time();self.last_balance_at=self.last_heartbeat;self.journal.currency=self.broker.currency
+                self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')));self.journal.db.commit()
             await self.settle()
-            if not self.running:
-                return
-            config = self.journal.config()
-            reason = self.journal.risk_reason(config)
-            if reason:
-                self.reason = reason
-                if not self.journal.unresolved():
-                    self.halt(reason,'limits')
-                return
-            if datetime.fromtimestamp(time.time(),TZ).hour not in config.allowed_hours:
+            if not self.running:return
+            limits=self.journal.config();reason=self.journal.limit_reason(limits)
+            if reason:self.halt(reason,'limits');return
+            assets=[a for a in self.operations.get() if a.enabled]
+            if not assets:self.halt('Nenhum par ativo em Operações.');return
+            if datetime.fromtimestamp(time.time(),TZ).hour not in limits.allowed_hours:
                 self.reason='Fora dos horários de entrada configurados (Bahia).'
+                for a in assets:self.analysis.setdefault(a.symbol,{})['reason']=self.reason
                 return
-            scope,params=self.journal.scope()
-            last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled')"+scope,params).fetchone()[0]
-            if last and time.time()-last<config.cooldown_seconds:
-                self.reason='Intervalo mínimo entre entradas em andamento.'
-                return
-            if config.news_filter:
-                if time.time() - self.calendar.last_try > 60:
-                    await self.calendar.refresh()
-                reason = self.calendar.reason(config.symbol, time.time())
-                if reason:
-                    self.reason = reason
-                    return
-            # Deriv time bounds clock skew; strategy only sees complete candles.
-            server_time = float((await self.broker.rpc({'time': 1}))['time'])
-            if abs(server_time-time.time()) > 10:
-                self.halt('Relógio da VPS fora de sincronia. Confira NTP antes de reiniciar.')
-                return
-            raw = await self.broker.candles(config.symbol)
-            rows = sorted((c for c in raw if c.epoch+60 <= server_time), key=lambda c:c.epoch)
-            self.candles = [c.model_dump() for c in rows[-100:]]
-            strategy_id=self.strategies.selected()
-            try:
-                custom=self.strategies.get(strategy_id)
-                strategy_meta=self.strategies.metadata(strategy_id,config)
-            except ValueError:
-                self.halt('Estratégia ausente ou inválida. Corrija a seleção na biblioteca antes de reiniciar.')
-                return
-            required=custom.required if custom else config.slow*3+2
-            if len(rows) < required:
-                self.reason = 'Histórico insuficiente para avaliar a estratégia.'
-                return
-            recent = rows[-required:]
-            if any(b.epoch-a.epoch != 60 for a,b in zip(recent,recent[1:])):
-                self.reason = 'Histórico com interrupções. Aguardando sequência contínua de velas.'
-                return
-            candle = rows[-1].epoch
-            if not 0 <= time.time()-candle-60 <= 12:
-                self.reason = 'Aguardando próxima vela; entradas atrasadas são descartadas.'
-                return
-            if candle == self.last_candle:
-                return
-            self.last_candle = candle
-            direction = custom.signal(rows,config) if custom else signal(rows, config)
-            self.last_signal = dict(candle=candle, direction=direction,strategy_id=strategy_id,strategy_name=strategy_meta['name'])
-            if not direction:
-                self.reason = 'Sem sinal da estratégia selecionada. Aguardando.'
-                return
-            self.reason = 'Sinal detectado. Conferindo saldo e pagamento na Deriv.'
-            await self.broker.balance()
-            if not math.isfinite(self.broker.balance_value) or self.broker.balance_value < config.stake:
-                self.halt('Saldo da conta insuficiente ou inválido.')
-                return
-            proposal = await self.broker.proposal(config, direction)
-            ask, payout = float(proposal['ask_price']), float(proposal['payout'])
-            if not all(math.isfinite(x) for x in [ask, payout]) or not 0 < ask <= config.stake:
-                self.reason = 'Preço da proposta inválido ou acima do valor autorizado.'
-                return
-            if (payout-ask)/ask < config.min_payout:
-                self.reason = 'Pagamento oferecido abaixo do mínimo configurado.'
-                return
-            if not self.running:
-                return
-            if time.time()-candle-60 > 12 or (config.news_filter and self.calendar.reason(config.symbol,time.time())):
-                self.reason = 'Entrada descartada após nova conferência de atraso/calendário.'
-                return
-            if self.journal.risk_reason(config):
-                return
-            try:
-                order_id = self.journal.reserve(self.broker.account, config, candle, direction,strategy=strategy_meta)
-            except Exception:
-                self.halt('Entrada já registrada ou falha no diário. Nenhuma compra reenviada.')
-                return
-            try:
-                # From this point, ANY lost/malformed response stays unresolved across restarts.
-                result = await self.broker.buy(proposal['id'], config.stake)
-                contract_id = str(int(result['contract_id']))
-                actual=float(result.get('buy_price',ask))
-                if not math.isfinite(actual) or not 0<actual<=config.stake:
-                    raise ValueError('Preço de compra fora do limite.')
-                self.journal.update(order_id, status='open', contract_id=contract_id,stake=actual)
-                self.reason = 'Operação aberta. Aguardando liquidação.'
-                self.journal.log(f'Compra {direction}, contrato {contract_id}, valor {actual:.2f} {self.broker.currency}.')
-                self.notify('entries',f'ENTRADA · {config.symbol} · {direction}\nEstratégia: {strategy_meta["name"]} · v{strategy_meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {contract_id}',key=f'buy:{order_id}')
-            except BrokerError:
-                self.journal.update(order_id, status='rejected')
-                self.halt('Compra rejeitada pela Deriv. Verifique o tipo de contrato e as condições do ativo.')
-            except Exception:
-                self.journal.update(order_id, status='uncertain')
-                self.halt('Resposta de compra perdida ou inválida. Confira o extrato Deriv; reenvio bloqueado.')
+            if limits.news_filter and time.time()-self.calendar.last_try>60:await self.calendar.refresh()
+            server_time=float((await self.broker.rpc({'time':1}))['time'])
+            if not math.isfinite(server_time) or abs(server_time-time.time())>10:self.halt('Relógio da VPS fora de sincronia. Confira NTP.');return
+            ordered=assets[self.cursor:]+assets[:self.cursor];self.cursor=(self.cursor+1)%len(assets)
+            for asset in ordered:
+                if not self.running:break
+                await self.analyze_asset(asset,limits,server_time)
+            if self.running:self.reason=f'Analisando {len(assets)} pares · {self.journal.exposure()["count"]} contratos em aberto.'
+
+    async def analyze_asset(self,asset,limits,server_time):
+        state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'));config=asset.config(limits)
+        try:custom=self.strategies.get(asset.strategy_id);meta=self.strategies.metadata(asset.strategy_id,config)
+        except ValueError:state['reason']='Estratégia ausente ou inválida.';self.halt(state['reason']+' Corrija o par em Operações.');return
+        if config.news_filter:
+            reason=self.calendar.reason(asset.symbol,time.time())
+            if reason:state['reason']=reason;return
+        if state.get('last_candle')==int(server_time)//60*60-60:return
+        raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+60<=server_time),key=lambda c:c.epoch)
+        state['candles']=[c.model_dump() for c in rows[-100:]];state['analyzed_at']=time.time();required=custom.required if custom else config.slow*3+2
+        if len(rows)<required:state['reason']='Histórico insuficiente para esta estratégia.';return
+        recent=rows[-required:]
+        if any(b.epoch-a.epoch!=60 for a,b in zip(recent,recent[1:])):state['reason']='Histórico com interrupções; aguardando sequência contínua.';return
+        candle=rows[-1].epoch
+        if not 0<=time.time()-candle-60<=12:state['reason']='Aguardando próxima vela; entrada atrasada descartada.';return
+        if state.get('last_candle')==candle:return
+        state['last_candle']=candle
+        try:
+            if getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
+            else:direction=custom.signal(rows,config) if custom else signal(rows,config)
+        except ValueError:state['reason']='Falha ou limite de execução da estratégia.';self.halt(state['reason']+' Confira o script e o serviço de estratégias.');return
+        state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
+        if not direction:state['reason']='Sem sinal da estratégia deste par.';return
+        if not self.running:return
+        reason=self.journal.risk_reason(config)
+        if reason:state['reason']=reason;return
+        scope,params=self.journal.scope();last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled') AND symbol=?"+scope,(asset.symbol,*params)).fetchone()[0]
+        if last and time.time()-last<config.cooldown_seconds:state['reason']='Intervalo mínimo deste par em andamento.';return
+        await self.broker.balance()
+        if not math.isfinite(self.broker.balance_value) or self.broker.balance_value<config.stake:state['reason']='Saldo insuficiente ou inválido.';self.halt(state['reason']);return
+        proposal=await self.broker.proposal(config,direction);ask,payout=float(proposal['ask_price']),float(proposal['payout'])
+        if not all(math.isfinite(x) for x in (ask,payout)) or not 0<ask<=config.stake:state['reason']='Proposta inválida ou acima da entrada autorizada.';return
+        if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
+        if not self.running:return
+        if time.time()-candle-60>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
+        reason=self.journal.risk_reason(config)
+        if reason:state['reason']=reason;return
+        try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta)
+        except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
+        try:
+            result=await self.broker.buy(proposal['id'],config.stake);cid=str(int(result['contract_id']));actual=float(result.get('buy_price',ask))
+            if int(cid)<=0 or not math.isfinite(actual) or not 0<actual<=config.stake:raise ValueError('Compra inválida.')
+            self.journal.update(oid,status='open',contract_id=cid,stake=actual);state['reason']='Operação aberta; aguardando liquidação.'
+            self.journal.log(f'Compra {asset.symbol} {direction}, contrato {cid}, estratégia {meta["name"]} v{meta["version"]}, {actual:.2f} {self.broker.currency}.')
+            self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\nEstratégia: {meta["name"]} v{meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {cid}',key=f'buy:{oid}')
+        except BrokerError:self.journal.update(oid,status='rejected');state['reason']='Compra rejeitada pela Deriv.';self.halt(state['reason'])
+        except Exception:self.journal.update(oid,status='uncertain');state['reason']='Resposta de compra perdida ou inválida.';self.halt(state['reason']+' Confira o extrato; todas as novas entradas estão bloqueadas.')
 
     async def run(self):
         while True:
@@ -276,7 +253,7 @@ class Engine:
                             await self.broker.open()
                             self.reconnect_needed=False
                             self.reconnect_attempts=0
-                            self.last_heartbeat=0
+                            self.last_heartbeat=0;self.contract_checks.clear()
                             self.reason='Conexão recuperada. Robô permanece parado; contratos conhecidos serão conferidos.'
                             self.journal.log(self.reason)
                             self.notify('connection',self.reason)

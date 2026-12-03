@@ -1,0 +1,29 @@
+"""DOM/API fixtures only; no broker or network."""
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import json
+from html.parser import HTMLParser
+from app.pages import PAGES,render_page
+from app.core import Journal
+from app.strategies import StrategyStore,BUILTIN
+from app.operations import OperationStore,OperationPlan
+class DOM(HTMLParser):
+    def __init__(self):super().__init__();self.root={'tag':'document','attrs':{},'children':[]};self.stack=[self.root]
+    def handle_starttag(self,tag,attrs):
+        node=dict(tag=tag,attrs=dict(attrs),children=[]);self.stack[-1]['children'].append(node)
+        if tag not in {'area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'}:self.stack.append(node)
+    def handle_endtag(self,tag):
+        if self.stack[-1]['tag']==tag:self.stack.pop()
+j=Journal(':memory:');j.account='D';j.currency='USD';store=StrategyStore(j);ops=OperationStore(j,store)
+item=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.json').read_bytes());py=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.py').read_bytes(),'python')
+ops.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN),dict(symbol='frxGBPUSD',strategy_id=item['id'])]))
+assets=[]
+for a in ops.get():assets.append({**a.model_dump(),'strategy':store.metadata(a.strategy_id,a.config(j.config())),'analysis':dict(candles=[dict(close=1),dict(close=2)],reason='Teste local',signal=None,analyzed_at=0)})
+status=dict(mode='demo',account='D',running=False,connected=True,configured=True,reconnecting=False,evaluating=False,reason='Simulação local',balance=100,currency='USD',last_balance_at=0,operations=assets,exposure=dict(count=0,stake=0,uncertain=False),unresolved=0,open_orders=[],config=j.config().model_dump(),metrics=j.metrics(),trades=[],logs=[],report=None,calendar=dict(configured=False,error='',events=0,updated_at=0))
+fixtures=[]
+for role in ('admin','operator'):
+    for path,_,_,_,restricted,_ in PAGES:
+        if restricted and role!='admin':continue
+        dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root))
+print(json.dumps(dict(pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

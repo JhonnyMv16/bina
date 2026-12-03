@@ -133,9 +133,15 @@ Trocar para real mantém o motor parado. O início em real pede confirmação se
 
 Os alertas de entrada são enviados após confirmação da compra. A fila possui até cinco tentativas com intervalo crescente. Uma falha total de internet também impede o envio ao Telegram; uma queda da VPS não pode ser notificada por ela própria. Use monitoramento externo de disponibilidade se quiser detectar a máquina inteira fora do ar. Uma resposta perdida do Telegram pode causar duplicação de mensagem. Eventos que esgotaram tentativas permanecem como falha no histórico.
 
-## Scripts de estratégia
+## Operações, limites e estratégias
 
-Abra **Biblioteca de estratégias** como administrador. Baixe `estrategia_base.json`, ajuste o JSON e use **Validar arquivo → Cadastrar estratégia**. Escolha Demo ou Real no formulário e salve a seleção. Para fazer mudanças, pare o robô e aguarde todas as operações/avaliações terminarem. O arquivo fica no banco persistente; a atualização por Git/Docker preserva a biblioteca. Siga o [formato e exemplos](../app/strategy_examples/FORMATO_ESTRATEGIA.md). A avaliação CSV usa a estratégia escolhida para o modo atual e não comprova rentabilidade.
+Abra **Operações**, adicione até cinco pares e associe uma estratégia a cada um. Salve as linhas e revise **Limites de operação** para definir quantos contratos e quanto valor total podem ficar abertos. A página explica cada limite. Dashboard mostra desempenho; conectar/iniciar/parar fica em Operações.
+
+A Biblioteca recebe `.json` e `.py`. Baixe um dos modelos e siga o [guia JSON](../app/strategy_examples/FORMATO_ESTRATEGIA.md) ou [guia Python](../app/strategy_examples/FORMATO_PYTHON.md). Depois associe a versão ao par. Não há estratégia padrão por modo. A escolha de conta demo/real e os planos continuam separados.
+
+No Docker, `docker compose up -d --build` também cria o serviço `strategy-runner`, sem rede/credenciais/volume de dados, para Python. Não abre outra porta nem altera o Apache. Para consultar: `docker compose ps` e `docker compose logs --tail=50 strategy-runner`. Na alternativa Supervisor, JSON funciona normalmente; `.py` requer provisionar o container isolado e acesso ao socket Unix. Não execute arquivos enviados dentro do processo web.
+
+Atualizações preservam scripts, contas, ordens e planos. A configuração antiga vira uma linha explícita uma única vez; o limite anterior de exposição é preservado. Robô reinicia parado. Pare entradas e aguarde liquidação antes de aplicar atualizações.
 
 ## Usuários pelo dashboard
 

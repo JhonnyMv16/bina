@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock,patch
 from fastapi.testclient import TestClient
 from app.core import Candle,Journal,Settings,backtest
 from app.engine import Engine
+from app.operations import OperationPlan
 from app.strategies import Strategy,StrategyStore,BUILTIN,MAX_BYTES
 from test_robot import FakeBroker,NOW,candles
 
@@ -136,24 +137,24 @@ class CustomEngineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.j=Journal(':memory:');self.b=FakeBroker();self.e=Engine(self.j,self.b)
         self.clock=patch('app.engine.time.time',return_value=NOW);self.clock.start()
-        item=self.e.strategies.add(raw());self.item=item;self.e.strategies.select(item['id'],'demo')
+        item=self.e.strategies.add(raw());self.item=item;self.e.operations.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=item['id'])]))
     async def asyncTearDown(self):self.clock.stop();self.j.db.close()
 
     async def test_selected_custom_rules_drive_buy_and_metadata(self):
         with patch('app.engine.signal',side_effect=AssertionError('builtin should not run')):
             await self.e.start();await self.e.cycle();await self.e.cycle()
         self.assertEqual(self.b.buys,1);self.assertEqual(self.j.unresolved()[0]['strategy_id'],self.item['id'])
-        self.assertEqual(self.e.last_signal['strategy_id'],self.item['id'])
+        self.assertEqual(self.e.analysis['frxEURUSD']['signal']['strategy_id'],self.item['id'])
 
     async def test_custom_rules_cannot_bypass_risk_payout_or_pause(self):
         self.b.pay=1.1;await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,0)
-        self.b.pay=1.85;self.e.last_candle=None;self.b.callback=lambda:setattr(self.e,'running',False)
+        self.b.pay=1.85;self.e.reset_analysis();self.b.callback=lambda:setattr(self.e,'running',False)
         await self.e.cycle();self.assertEqual(self.b.buys,0)
         self.j.reserve('DEMO',Settings(),0,'CALL')
         with self.assertRaises(ValueError):await self.e.start()
 
     async def test_custom_strategy_respects_real_confirmation_and_evaluation_guard(self):
-        self.b.mode='real';self.e.strategies.select(self.item['id'],'real');self.j.mode='real'
+        self.b.mode='real';self.e.operations.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=self.item['id'])]),mode='real');self.j.mode='real'
         with self.assertRaisesRegex(ValueError,'Confirme'):await self.e.start()
         self.e.evaluating=True
         with self.assertRaisesRegex(ValueError,'avaliação'):await self.e.start(confirm_real=True)
@@ -186,15 +187,15 @@ class StrategyApiTests(unittest.TestCase):
         self.assertEqual(len(self.client.get('/api/strategies').json()['items']),1)
         response=self.upload();self.assertEqual(response.status_code,201,response.text);item=response.json()
         self.assertEqual(self.client.get('/api/strategies/'+item['id']+'/source').status_code,200)
-        self.assertEqual(self.client.put('/api/strategies/selection/demo',headers=HEADERS,json={'strategy_id':item['id']}).status_code,200)
-        status=self.client.get('/api/status').json();self.assertFalse(status['running']);self.assertEqual(status['strategy_info']['id'],item['id'])
-        self.assertEqual(self.client.get('/api/strategies').json()['selected']['real'],BUILTIN)
+        self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]}).status_code,200)
+        status=self.client.get('/api/status').json();self.assertFalse(status['running']);self.assertEqual(status['operations'][0]['strategy']['id'],item['id'])
+        self.assertEqual('selected' in self.client.get('/api/strategies').json(),False)
         csv='epoch,open,high,low,close\n'+'\n'.join(f'{1700000040+i*60},1,1.1,.9,1' for i in range(400))
-        result=self.client.post('/api/backtest',headers=HEADERS,files={'file':('history.csv',csv)},data={'payout':'.8'})
+        result=self.client.post('/api/backtest',headers=HEADERS,files={'file':('history.csv',csv)},data={'payout':'.8','symbol':'frxEURUSD'})
         self.assertEqual(result.status_code,200,result.text);self.assertEqual(result.json()['trades'],24)
         self.assertEqual(result.json()['strategy_info']['sha256'],item['sha256']);self.assertFalse(self.main.app.state.engine.evaluating)
         self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,400)
-        self.client.put('/api/strategies/selection/demo',headers=HEADERS,json={'strategy_id':BUILTIN})
+        self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]})
         self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,200)
         self.assertEqual(self.client.get('/api/report').json()['strategy_info']['id'],item['id'])
 
@@ -219,15 +220,16 @@ class StrategyApiTests(unittest.TestCase):
         for flag in ['running','evaluating']:
             setattr(e,flag,True)
             self.assertEqual(self.upload().status_code,400)
-            self.assertEqual(self.client.put('/api/strategies/selection/demo',headers=HEADERS,json={'strategy_id':item['id']}).status_code,400)
+            self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]}).status_code,400)
             self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,400)
             setattr(e,flag,False)
-        self.assertEqual(self.client.put('/api/strategies/selection/demo',headers=HEADERS,json={'strategy_id':'missing'}).status_code,400)
+        self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':'missing'}]}).status_code,400)
         with sqlite3.connect(Path(self.tmp.name)/'robot.sqlite3') as db:
             db.execute("INSERT INTO orders(account,symbol,candle,direction,stake,created,status) VALUES('D','TEST',60,'CALL',1,1,'pending')")
-        self.assertEqual(self.client.put('/api/strategies/selection/demo',headers=HEADERS,json={'strategy_id':item['id']}).status_code,400)
-        self.assertEqual(self.client.get('/api/strategies').json()['selected']['demo'],BUILTIN)
+        self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]}).status_code,400)
+        self.assertEqual(self.client.get('/api/operations').json()['assets'],[])
 
     def test_invalid_backtest_does_not_leave_evaluation_locked(self):
-        response=self.client.post('/api/backtest',headers=HEADERS,files={'file':('invalid.csv','bad')})
+        self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]})
+        response=self.client.post('/api/backtest',headers=HEADERS,files={'file':('invalid.csv','bad')},data={'symbol':'frxEURUSD'})
         self.assertEqual(response.status_code,400);self.assertFalse(self.main.app.state.engine.evaluating)

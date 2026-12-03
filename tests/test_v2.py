@@ -12,6 +12,8 @@ from app.auth import Auth,hash_password,verify_password,COOKIE
 from app.broker import account_url,BrokerError
 from app.core import Journal,Settings
 from app.engine import Engine
+from app.operations import OperationPlan
+from app.strategies import BUILTIN
 from app.integrations import Telegram,TelegramInput,Vault
 
 
@@ -97,6 +99,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_start_requires_confirmation(self):
         from test_robot import FakeBroker
         j=Journal(':memory:');b=FakeBroker();b.mode='real';e=Engine(j,b)
+        e.operations.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN)]))
         with self.assertRaisesRegex(ValueError,'Confirme'):await e.start()
         await e.start(confirm_real=True);self.assertTrue(e.running);j.db.close()
 
@@ -120,6 +123,7 @@ class ApiV2Tests(unittest.TestCase):
                 self.assertFalse(c.get('/api/status').json()['running'])
                 # Simulate an authenticated server-side real session; do not connect or buy.
                 main.app.state.engine.broker.authenticated=True
+                self.assertEqual(c.put('/api/operations?mode=real&account=ROT123',headers=headers,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]}).status_code,200)
                 self.assertEqual(c.post('/api/start',headers=headers,json={}).status_code,400)
                 self.assertEqual(c.post('/api/start',headers=headers,json={'confirm_real':True}).status_code,200)
                 self.assertEqual(c.post('/api/mode',headers=headers,json={'mode':'demo'}).status_code,400)

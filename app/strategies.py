@@ -6,6 +6,7 @@ import math
 import re
 import time
 from .core import ema
+from .python_strategy import PythonStrategy
 
 BUILTIN='builtin:ema-rsi'
 MAX_BYTES=48_000
@@ -33,6 +34,7 @@ def no_duplicates(pairs):
 
 
 class Strategy:
+    kind="json"
     def __init__(self,source):
         exact(source,{'schema_version','name','version','description','timeframe_seconds','min_candles','indicators','entry'})
         integer(source['schema_version'],1,1);integer(source['timeframe_seconds'],60,60)
@@ -128,6 +130,8 @@ class StrategyStore:
     def __init__(self,journal):
         self.journal=journal;self.db=journal.db
         self.db.execute('CREATE TABLE IF NOT EXISTS strategies(id TEXT PRIMARY KEY,source TEXT NOT NULL,sha256 TEXT NOT NULL UNIQUE,created REAL NOT NULL)')
+        columns={r['name'] for r in self.db.execute('PRAGMA table_info(strategies)')}
+        if 'kind' not in columns:self.db.execute("ALTER TABLE strategies ADD COLUMN kind TEXT NOT NULL DEFAULT 'json'")
         self.db.commit()
 
     def selected(self,mode=None):
@@ -135,31 +139,32 @@ class StrategyStore:
 
     def get(self,identifier):
         if identifier==BUILTIN:return None
-        row=self.db.execute('SELECT source,sha256 FROM strategies WHERE id=?',(identifier,)).fetchone()
+        row=self.db.execute('SELECT source,sha256,kind FROM strategies WHERE id=?',(identifier,)).fetchone()
         if not row:raise ValueError('Estratégia não encontrada. Selecione uma estratégia válida.')
-        strategy=Strategy.parse(row['source'].encode())
+        strategy=(PythonStrategy if row['kind']=='python' else Strategy).parse(row['source'].encode())
         if strategy.sha!=row['sha256']:raise ValueError('Integridade do script inválida. Operação bloqueada.')
         return strategy
 
     def metadata(self,identifier,config):
         strategy=self.get(identifier)
-        if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,description='EMA configurável e RSI simples de 14 períodos. Experimental.')
-        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,required_candles=strategy.required,description=strategy.source['description'])
+        if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,format='builtin',description='EMA configurável e RSI simples de 14 períodos. Experimental.')
+        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'])
 
     def list(self):
         config=self.journal.config()
         return [self.metadata(BUILTIN,config)]+[{**self.metadata(row['id'],config),'created':row['created']} for row in self.db.execute('SELECT id,created FROM strategies ORDER BY created DESC')]
 
-    def add(self,raw):
-        strategy=Strategy.parse(raw)
+    def add(self,raw,kind='json'):
+        if kind not in ('json','python'):raise ValueError('Formato de estratégia inválido.')
+        strategy=(PythonStrategy if kind=='python' else Strategy).parse(raw)
         if self.db.execute('SELECT 1 FROM strategies WHERE sha256=?',(strategy.sha,)).fetchone():raise ValueError('Esse script já foi cadastrado.')
-        for row in self.db.execute('SELECT source FROM strategies'):
-            existing=json.loads(row['source'])
+        for row in self.db.execute('SELECT id FROM strategies').fetchall():
+            existing=self.get(row['id']).source
             if existing['name'].casefold()==strategy.source['name'].casefold() and existing['version']==strategy.source['version']:
                 raise ValueError('Esse nome e versão já existem. Incremente a versão ao alterar regras.')
         if self.db.execute('SELECT COUNT(*) FROM strategies').fetchone()[0]>=100:raise ValueError('Limite de 100 scripts. Remova uma versão sem uso antes de cadastrar outra.')
         identifier='script:'+strategy.sha[:24]
-        self.db.execute('INSERT INTO strategies VALUES(?,?,?,?)',(identifier,strategy.text,strategy.sha,time.time()));self.db.commit()
+        self.db.execute('INSERT INTO strategies(id,source,sha256,created,kind) VALUES(?,?,?,?,?)',(identifier,strategy.text,strategy.sha,time.time(),kind));self.db.commit()
         return self.metadata(identifier,self.journal.config())
 
     def select(self,identifier,mode):
@@ -169,5 +174,8 @@ class StrategyStore:
     def remove(self,identifier):
         if identifier==BUILTIN:raise ValueError('A estratégia integrada não pode ser removida.')
         self.get(identifier)
-        if identifier in (self.selected('demo'),self.selected('real')):raise ValueError('Escolha outra estratégia em demo e real antes de remover esta versão.')
+        for mode in ('demo','real'):
+            assets=self.journal.integration('operations_'+mode)
+            if (assets is None and self.selected(mode)==identifier) or (assets is not None and any(a['strategy_id']==identifier for a in assets)):
+                raise ValueError('Troque a estratégia dos pares que usam esta versão em Operações antes de removê-la.')
         self.db.execute('DELETE FROM strategies WHERE id=?',(identifier,));self.db.commit()

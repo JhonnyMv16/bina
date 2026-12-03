@@ -156,7 +156,7 @@ class UserApiTests(unittest.TestCase):
         self.assertNotIn(ADMIN_PASSWORD,text)
         self.assertNotIn('id="passwordForm"',text)
         self.assertIn('id="passwordForm"',self.client.get('/profile').text)
-        self.assertIn('id="strategyFields"',self.client.get('/strategy').text)
+        self.assertIn('id="limitsFields"',self.client.get('/limits').text)
 
     def test_pages_render_only_the_requested_area_with_active_navigation(self):
         from app.pages import PAGES

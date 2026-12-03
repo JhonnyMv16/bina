@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 from app.broker import Deriv, BrokerError, demo_url
 from app.core import Candle, Settings, Journal, day_start, parse_csv, backtest
 from app.engine import Engine, Calendar, Feed
+from app.operations import OperationPlan
+from app.strategies import BUILTIN
 
 NOW = 1796304002  # deterministic clock near the beginning of a minute
 NOW = NOW//60*60+2
@@ -131,6 +133,7 @@ class JournalTests(unittest.TestCase):
 class EngineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.j=Journal(':memory:'); self.b=FakeBroker(); self.e=Engine(self.j,self.b)
+        self.e.operations.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN)]))
         self.clock=patch('app.engine.time.time',return_value=NOW);self.clock.start()
         self.sig=patch('app.engine.signal',return_value='CALL');self.sig.start()
     async def asyncTearDown(self): self.clock.stop();self.sig.stop();self.j.db.close()
@@ -192,8 +195,9 @@ class ApiTests(unittest.TestCase):
                 self.assertNotIn('DERIV_TOKEN',c.get('/api/status').text)
                 headers={'X-Robot-Request':'1'}
                 self.assertEqual(c.put('/api/settings',headers=headers,json={'stake':1.25}).status_code,200)
+                self.assertEqual(c.put('/api/operations?mode=demo',headers=headers,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]}).status_code,200)
                 csv='epoch,open,high,low,close\n'+'\n'.join(f'{1700000040+i*60},1,1.1,0.9,1' for i in range(400))
-                response=c.post('/api/backtest',headers=headers,files={'file':('test.csv',csv,'text/csv')},data={'payout':'0.8'})
+                response=c.post('/api/backtest',headers=headers,files={'file':('test.csv',csv,'text/csv')},data={'payout':'0.8','symbol':'frxEURUSD'})
                 self.assertEqual(response.status_code,200)
                 self.assertEqual(response.json()['validation'],'Não comprovada')
                 self.assertEqual(c.get('/api/report').status_code,200)

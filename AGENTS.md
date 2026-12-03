@@ -17,7 +17,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 - Preservar `data/`, `app.key`, `.env` e banco em migrações/atualizações. Nunca versionar segredos ou backups.
 - Telegram é independente do motor. Falha de mensagem não deve reenviar uma compra.
 - Não chamar uma estratégia de lucrativa/comprovada sem dados verificáveis. Dados sintéticos dos testes não são evidência financeira.
-- Estratégias importadas são JSON declarativo BINA v1, nunca Python/JS executado. Leia `app/strategy_examples/FORMATO_ESTRATEGIA.md` antes de alterar a gramática. Apenas admin gerencia `/strategies`; mudanças exigem motor parado e nenhuma pendência/avaliação. Preserve a seleção por modo, a versão imutável, o hash e metadados nas ordens antes de comprar. Scripts não podem alterar limites ou acessar credenciais.
+- Estratégias JSON são declarativas; estratégias Python usam exclusivamente o container sem credenciais `strategy-runner`, nunca `exec` no app. Leia também `app/strategy_examples/FORMATO_PYTHON.md`. Leia `app/strategy_examples/FORMATO_ESTRATEGIA.md` antes de alterar a gramática. Apenas admin gerencia `/strategies`; mudanças exigem motor parado e nenhuma pendência/avaliação. Preserve a associação explícita por par (até cinco), a versão imutável, o hash e metadados nas ordens antes de comprar. Scripts não podem alterar limites ou acessar credenciais.
 - Ranking de horários é retrospectivo, com mínimo de amostra; não deve alterar o robô sozinho.
 
 ## Validação
@@ -26,14 +26,17 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 python -m unittest discover -s tests -v
 node --check app/static/app.js
 node --check app/static/login.js
+node --check app/static/operations.js
 bash -n deploy/start.sh deploy/prepare-aapanel.sh
 ```
 
 Teste migração do banco anterior, isolamento entre contas, autenticação, rejeições e respostas perdidas ao alterar essas áreas. Não publique mudanças sem descrever o que foi verificado e quais integrações continuam sem validação autenticada.
 
+- Uma compra incerta em qualquer par bloqueia todas as novas entradas. Orçamento diário e exposição incluem os contratos abertos; máximo de um contrato por par e até cinco no total. Cooldown é por par. Perdas consecutivas seguem a ordem de liquidação. Não confundir instâncias de cálculo Python com workers de negociação: apenas o app pode comprar, com um único worker.
+
 ## Páginas
 
-Cada área tem URL e documento próprios, com layout comum em `app/templates/layout.html` e conteúdo em `app/templates/pages/`, renderizados por `app/pages.py`. Não reunir novamente áreas em uma página longa nem usar âncoras do dashboard como itens de menu. O JavaScript compartilhado deve funcionar com elementos ausentes nas outras páginas. Contas, Telegram e usuários exigem administrador; a senha pessoal fica em `/profile`.
+Cada área tem URL e documento próprios, com layout comum em `app/templates/layout.html` e conteúdo em `app/templates/pages/`, renderizados por `app/pages.py`. Não reunir novamente áreas em uma página longa nem usar âncoras do dashboard como itens de menu. O JavaScript compartilhado deve funcionar com elementos ausentes nas outras páginas. Planos e limites exigem administrador no backend; operadores só acompanham e controlam entradas. Contas, Telegram e usuários exigem administrador; a senha pessoal fica em `/profile`.
 
 ## Organização
 

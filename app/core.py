@@ -29,6 +29,8 @@ class Settings(BaseModel):
     news_filter: bool = False
     allowed_hours: list[int] = Field(default_factory=lambda:list(range(24)), min_length=1, max_length=24)
     cooldown_seconds: int = Field(default=60, ge=0, le=86400)
+    max_open_trades:int=Field(default=5,ge=1,le=5)
+    max_open_stake:float=Field(default=5,ge=.35,le=500)
 
     @model_validator(mode='after')
     def coherent(self):
@@ -109,6 +111,12 @@ class Journal:
         for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'")]:
             if name not in columns:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
+        # Existing saved configurations keep their previous single-position exposure.
+        for row in self.db.execute('SELECT id,value FROM config').fetchall():
+            value=json.loads(row['value'])
+            if 'max_open_trades' not in value:
+                value.update(max_open_trades=1,max_open_stake=value.get('stake',1))
+                self.db.execute('UPDATE config SET value=? WHERE id=?',(json.dumps(value),row['id']))
         self.account = None
         self.mode = 'demo'
         self.currency = ''
@@ -146,7 +154,7 @@ class Journal:
     def metrics(self, now=None):
         start = day_start(now if now is not None else time.time())
         scope, params = self.scope()
-        rows = [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled'"+scope+" ORDER BY id DESC",params)]
+        rows = [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled'"+scope+" ORDER BY settled DESC,id DESC",params)]
         today = [r for r in rows if r['settled'] >= start]
         loss_run = 0
         for row in rows:
@@ -176,18 +184,30 @@ class Journal:
         self.db.execute('INSERT OR REPLACE INTO integrations VALUES(?,?)',(name,json.dumps(value)))
         self.db.commit()
 
-    def risk_reason(self, config: Settings, now=None):
-        if self.unresolved():
-            return 'Existe uma operação aberta ou aguardando conferência.'
-        m = self.metrics(now)
-        if m['gross_loss'] + config.stake > config.daily_loss_limit + 1e-9:
-            return 'Limite diário de perdas atingido para a próxima entrada.'
-        if m['pnl'] >= config.daily_profit_limit:
-            return 'Meta diária atingida; novas entradas suspensas.'
-        if m['trades'] >= config.max_trades:
-            return 'Quantidade máxima de operações do dia atingida.'
-        if m['consecutive_losses'] >= config.max_consecutive_losses:
-            return 'Limite de perdas consecutivas atingido.'
+    def exposure(self):
+        rows=self.unresolved()
+        current=[r for r in rows if (self.account is None or r['account']==self.account) and r['mode']==self.mode and (not self.currency or not r['currency'] or r['currency']==self.currency)]
+        mixed=len({r['currency'] for r in current if r['currency']})>1
+        return dict(count=len(current),stake=0 if mixed else round(sum(r['stake'] for r in current),6),foreign=len(current)!=len(rows) or mixed,
+                    uncertain=len(current)!=len(rows) or mixed or any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows))
+    def limit_reason(self,config,now=None):
+        m=self.metrics(now)
+        if m['gross_loss']>=config.daily_loss_limit-1e-9:return 'Limite diário de perdas atingido.'
+        if m['pnl']>=config.daily_profit_limit:return 'Meta diária atingida; novas entradas suspensas.'
+        if m['trades']>=config.max_trades:return 'Quantidade máxima de operações do dia atingida.'
+        if m['consecutive_losses']>=config.max_consecutive_losses:return 'Limite de perdas consecutivas atingido.'
+        return None
+    def risk_reason(self,config,now=None):
+        rows=self.unresolved()
+        if any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows):return 'Existe compra sem confirmação. Confira o extrato; novas entradas bloqueadas.'
+        if any((self.account is not None and r['account']!=self.account) or r['mode']!=self.mode or (self.currency and r['currency'] and r['currency']!=self.currency) for r in rows):return 'Existe operação de outra conta, modo ou moeda aguardando conferência.'
+        reason=self.limit_reason(config,now)
+        if reason:return reason
+        if any(r['symbol']==config.symbol for r in rows):return 'Já existe uma operação aberta neste par.'
+        if len(rows)>=config.max_open_trades:return 'Máximo de operações simultâneas atingido.'
+        exposure=sum(r['stake'] for r in rows)
+        if exposure+config.stake>config.max_open_stake+1e-9:return 'Limite de valor total em operações abertas atingido.'
+        if self.metrics(now)['gross_loss']+exposure+config.stake>config.daily_loss_limit+1e-9:return 'Orçamento diário de perdas insuficiente: inclui entradas ainda abertas.'
         return None
 
     def history(self, limit=100, offset=0):
@@ -223,12 +243,17 @@ class Journal:
             h['eligible']=h['trades']>=20
         eligible=[h for h in hours if h['eligible'] and h['pnl']>0]
         best=max(eligible,key=lambda h:(h['roi'],h['trades'])) if eligible else None
+        groups={}
+        for r in rows:
+            g=groups.setdefault(r['symbol'],dict(symbol=r['symbol'],trades=0,wins=0,losses=0,ties=0,staked=0.0,pnl=0.0))
+            g['trades']+=1;g['staked']+=r['stake'];g['pnl']+=r['profit'];g['wins' if r['profit']>0 else 'losses' if r['profit']<0 else 'ties']+=1
+        for g in groups.values():g.update(roi=round(100*g['pnl']/g['staked'],2) if g['staked'] else 0,pnl=round(g['pnl'],4),staked=round(g['staked'],4))
         stake=sum(r['stake'] for r in rows)
         return dict(days=days,account=self.account,mode=self.mode,currency=self.currency or (next(iter(currencies)) if currencies else ''),
             trades=len(rows),wins=sum(r['profit']>0 for r in rows),losses=sum(r['profit']<0 for r in rows),ties=sum(r['profit']==0 for r in rows),
             staked=round(stake,4),pnl=round(equity,4),gross_gain=round(sum(max(r['profit'],0) for r in rows),4),
             gross_loss=round(sum(-min(r['profit'],0) for r in rows),4),returned=round(stake+equity,4),roi=round(100*equity/stake,2) if stake else 0,
-            max_drawdown=round(drawdown,4),hours=hours,best_hour=best,daily=list(daily.values()),
+            max_drawdown=round(drawdown,4),by_symbol=list(groups.values()),hours=hours,best_hour=best,daily=list(daily.values()),
             note='Horário de entrada na Bahia. Ranking descritivo por ROI; mínimo 20 operações liquidadas por hora e resultado positivo. Não prevê ganhos futuros. Empates incluem devoluções sem lucro.')
 
 

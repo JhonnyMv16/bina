@@ -21,6 +21,8 @@ from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES
+from .python_strategy import PythonStrategy
+from .operations import OperationPlan,LimitsInput
 from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
 
 ROOT=Path(__file__).parent
@@ -104,7 +106,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'2.3.0'}
+async def health():return {'ok':True,'version':'3.0.0'}
 
 
 @app.get('/login')
@@ -117,7 +119,8 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/users')
 @app.get('/profile')
 @app.get('/market')
-@app.get('/strategy')
+@app.get('/operations')
+@app.get('/limits')
 @app.get('/strategies')
 @app.get('/history')
 @app.get('/analytics')
@@ -128,6 +131,10 @@ async def page(request:Request):
     if not user:return RedirectResponse('/login',status_code=303)
     if PAGE_BY_PATH[request.url.path][4] and user['role']!='admin':return RedirectResponse('/profile',status_code=303)
     return HTMLResponse(render_page(request.url.path,user['role']))
+
+
+@app.get('/strategy')
+async def old_parameters(request:Request):return RedirectResponse('/limits' if app.state.auth.user(request.cookies.get(COOKIE)) else '/login',status_code=303)
 
 
 @app.post('/api/auth/login')
@@ -194,11 +201,11 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='2.3.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.0.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
-        strategy=e.strategies.metadata(e.strategies.selected(),e.journal.config())['name']+' · experimental, não comprovada',strategy_info=e.strategies.metadata(e.strategies.selected(),e.journal.config()),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
-        trades=e.journal.history(),candles=e.candles,signal=e.last_signal,calendar=e.calendar.status(),logs=logs,
+        operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
+        trades=e.journal.history(),calendar=e.calendar.status(),logs=logs,
         unresolved=len(e.journal.unresolved()),report=json.loads(r['value']) if r else None)
 
 
@@ -225,7 +232,7 @@ async def account_save(mode:Literal['demo','real'],data:AccountInput):
         j.save_integration('account_'+mode,value)
         if mode==e.broker.mode:
             await e.broker.close();e.broker=make_broker(j,app.state.vault,mode)
-            e.reconnect_needed=False;e.candles=[];e.last_candle=None;e.last_balance_at=None;e.last_signal=None
+            e.reconnect_needed=False;e.reset_analysis();e.last_balance_at=None
             e.reason='Conta salva. Clique em Conectar Deriv.'
         j.log(f'Configuração da conta {mode} atualizada. Token protegido e oculto no painel.')
     return {'ok':True}
@@ -245,7 +252,7 @@ async def switch_mode(data:ModeInput):
         await e.broker.close()
         e.broker=make_broker(e.journal,app.state.vault,data.mode)
         e.journal.save_integration('selected_mode',data.mode)
-        e.reconnect_needed=False;e.last_candle=None;e.candles=[];e.last_signal=None;e.last_balance_at=None
+        e.reconnect_needed=False;e.reset_analysis();e.last_balance_at=None
         e.reason=f'Conta {data.mode} selecionada. Conecte para consultar o saldo; o robô permanece parado.'
         e.journal.log(e.reason);e.notify('connection',e.reason)
     return {'mode':data.mode}
@@ -260,7 +267,7 @@ async def connect():
         except BrokerError:
             e.notify('errors','Falha ao conectar à conta. Confira credenciais e rede.',key='connect-error:'+e.broker.account)
             raise
-        e.reconnect_needed=False;e.last_heartbeat=0;e.last_balance_at=time.time();e.journal.currency=e.broker.currency
+        e.reconnect_needed=False;e.last_heartbeat=0;e.contract_checks.clear();e.last_balance_at=time.time();e.journal.currency=e.broker.currency
         c=e.journal.integration('account_'+e.broker.mode,{})
         c['currency']=e.broker.currency;e.journal.save_integration('account_'+e.broker.mode,c)
         e.reason=f'Conta {e.broker.mode} conectada. O robô está parado.'
@@ -277,14 +284,11 @@ async def symbols():return await app.state.engine.broker.symbols()
 async def settings(config:Settings):
     e=app.state.engine
     async with e.gate:
-        if e.running or e.journal.unresolved():raise ValueError('Pare o robô e aguarde a liquidação antes de alterar parâmetros.')
-        e.journal.save_config(config);e.last_candle=None;e.journal.log(f'Parâmetros da conta {e.broker.mode} atualizados.')
+        if e.running or e.evaluating or e.journal.unresolved():raise ValueError('Pare o robô e aguarde contratos e avaliação antes de alterar limites.')
+
+        for asset in e.operations.get():asset.config(config)
+        e.journal.save_config(config);e.reset_analysis();e.journal.log(f'Limites da conta {e.broker.mode} atualizados.')
     return config
-
-
-class StrategySelectionInput(BaseModel):
-    model_config=ConfigDict(extra='forbid')
-    strategy_id:str=Field(min_length=1,max_length=80)
 
 
 def strategy_idle(engine):
@@ -292,59 +296,83 @@ def strategy_idle(engine):
         raise ValueError('Pare o robô e aguarde a liquidação/conferência e a avaliação histórica antes de alterar estratégias.')
 
 
+@app.get('/api/operations',dependencies=[Depends(authenticated)])
+async def operation_plan():
+    e=app.state.engine
+    return dict(mode=e.broker.mode,account=e.broker.account,assets=e.operation_rows())
+
+@app.put('/api/operations')
+async def save_operation_plan(data:OperationPlan,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
+    e=app.state.engine
+    async with e.gate:
+        strategy_idle(e)
+        if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue antes de salvar.')
+        e.operations.save(data);e.reset_analysis();e.journal.log(f"Plano de {len(data.assets)} pares em {mode} salvo por {user['username']}. Robô parado.")
+    return await operation_plan()
+
+@app.get('/api/limits',dependencies=[Depends(authenticated)])
+async def operation_limits():return LimitsInput.model_validate(app.state.engine.journal.config().model_dump(include=set(LimitsInput.model_fields)))
+
+@app.put('/api/limits')
+async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
+    e=app.state.engine
+    async with e.gate:
+        strategy_idle(e)
+        if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue antes de salvar.')
+        values=e.journal.config().model_dump();values.update(data.model_dump());values['stake']=min(values['stake'],data.daily_loss_limit)
+        config=Settings.model_validate(values)
+        for asset in e.operations.get():asset.config(config)
+        e.journal.save_config(config);e.reset_analysis();e.journal.log(f"Limites de {mode} alterados por {user['username']}.")
+    return data
+
 @app.get('/api/strategies',dependencies=[Depends(administrator)])
 async def strategy_list():
     e=app.state.engine
-    return {'items':e.strategies.list(),'selected':{mode:e.strategies.selected(mode) for mode in ('demo','real')},'mode':e.broker.mode}
+    return {'items':[{**item,'used_by':e.operations.uses(item['id'])} for item in e.strategies.list()],'mode':e.broker.mode}
 
 
 @app.get('/api/strategies/template',dependencies=[Depends(administrator)])
-async def strategy_template():
-    return FileResponse(ROOT/'strategy_examples/estrategia_base.json',filename='estrategia_base.json',media_type='application/json')
+async def strategy_template(format:Literal['json','python']='json'):
+    name='estrategia_base.py' if format=='python' else 'estrategia_base.json'
+    return FileResponse(ROOT/'strategy_examples'/name,filename=name,media_type='text/x-python' if format=='python' else 'application/json')
 
 
 @app.get('/api/strategies/guide',dependencies=[Depends(administrator)])
-async def strategy_guide():
-    return FileResponse(ROOT/'strategy_examples/FORMATO_ESTRATEGIA.md',filename='FORMATO_ESTRATEGIA.md',media_type='text/markdown')
+async def strategy_guide(format:Literal['json','python']='json'):
+    name='FORMATO_PYTHON.md' if format=='python' else 'FORMATO_ESTRATEGIA.md'
+    return FileResponse(ROOT/'strategy_examples'/name,filename=name,media_type='text/markdown')
 
 
 async def strategy_upload(file):
-    if not file.filename or not file.filename.lower().endswith('.json'):raise ValueError('Envie um script .json seguindo estrategia_base.json. Python, JavaScript e arquivos da corretora não são executados.')
-    raw=await file.read(MAX_BYTES+1)
-    return raw
-
+    suffix=Path(file.filename or '').suffix.lower()
+    if suffix not in ('.json','.py'):raise ValueError('Envie .json BINA ou .py seguindo os arquivos base. Outros formatos precisam ser adaptados.')
+    return await file.read(MAX_BYTES+1),'python' if suffix=='.py' else 'json'
 
 @app.post('/api/strategies/validate',dependencies=[Depends(administrator)])
 async def strategy_validate(file:UploadFile=File(...)):
-    strategy=Strategy.parse(await strategy_upload(file))
-    return {'valid':True,'name':strategy.source['name'],'version':strategy.source['version'],'required_candles':strategy.required,'sha256':strategy.sha}
+    raw,kind=await strategy_upload(file)
+    strategy=(PythonStrategy if kind=='python' else Strategy).parse(raw)
+    return {'valid':True,'name':strategy.source['name'],'version':strategy.source['version'],'required_candles':strategy.required,'sha256':strategy.sha,'format':strategy.kind}
 
 
 @app.post('/api/strategies',status_code=201)
 async def strategy_add(file:UploadFile=File(...),user=Depends(administrator)):
-    raw=await strategy_upload(file);e=app.state.engine
+    raw,kind=await strategy_upload(file);e=app.state.engine
     async with e.gate:
         strategy_idle(e)
-        item=e.strategies.add(raw)
+        item=e.strategies.add(raw,kind)
         e.journal.log(f"Estratégia {item['name']} v{item['version']} cadastrada por {user['username']}. Nenhuma seleção alterada.")
     return item
 
 
-@app.put('/api/strategies/selection/{mode}')
-async def strategy_select(mode:Literal['demo','real'],data:StrategySelectionInput,user=Depends(administrator)):
-    e=app.state.engine
-    async with e.gate:
-        strategy_idle(e);e.strategies.select(data.strategy_id,mode)
-        if mode==e.broker.mode:e.last_candle=None;e.last_signal=None
-        e.journal.log(f"Estratégia {data.strategy_id} selecionada para {mode} por {user['username']}. Robô permanece parado.")
-    return {'ok':True,'mode':mode,'strategy_id':data.strategy_id}
-
+@app.put('/api/strategies/selection/{mode}',dependencies=[Depends(administrator)])
+async def old_strategy_selection(mode:Literal['demo','real']):raise HTTPException(410,'Escolha a estratégia de cada par em Operações. Não há mais estratégia padrão por modo.')
 
 @app.get('/api/strategies/{strategy_id}/source',dependencies=[Depends(administrator)])
 async def strategy_source(strategy_id:str):
     strategy=app.state.engine.strategies.get(strategy_id)
     if strategy is None:raise ValueError('A integrada está implementada em app/core.py. Baixe o arquivo base para criar uma versão própria.')
-    return Response(strategy.text,media_type='application/json',headers={'Content-Disposition':'attachment; filename=estrategia.json'})
+    return Response(strategy.text,media_type='text/x-python' if strategy.kind=='python' else 'application/json',headers={'Content-Disposition':'attachment; filename=estrategia.'+('py' if strategy.kind=='python' else 'json')})
 
 
 @app.delete('/api/strategies/{strategy_id}')
@@ -402,22 +430,33 @@ async def telegram_test():await app.state.telegram.test();return {'ok':True}
 
 
 @app.post('/api/backtest',dependencies=[Depends(authenticated)])
-async def test(file:UploadFile=File(...),payout:float=Form(0.8)):
+async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(0.8)):
     raw=await file.read(8_000_001)
     if len(raw)>8_000_000:raise ValueError('CSV excede 8 MB.')
     e=app.state.engine
     async with e.gate:
         strategy_idle(e)
-        config=e.journal.config();mode=e.broker.mode;account=e.broker.account
-        identifier=e.strategies.selected();custom=e.strategies.get(identifier)
+        asset=e.operations.asset(symbol);config=asset.config(e.journal.config());mode=e.broker.mode;account=e.broker.account
+        identifier=asset.strategy_id;custom=e.strategies.get(identifier)
         metadata=e.strategies.metadata(identifier,config)
         e.evaluating=True
     try:
         try:rows=parse_csv(raw.decode('utf-8-sig'))
         except Exception:raise ValueError('CSV inválido. Use epoch,open,high,low,close; de 200 a 100.000 velas contínuas de um minuto.') from None
         if len(rows)<metadata['required_candles']+config.duration_minutes:raise ValueError('CSV insuficiente para o histórico exigido pela estratégia selecionada.')
-        report=await asyncio.to_thread(backtest,rows,config,payout,custom.signal if custom else None,metadata['required_candles'])
-        report.update(strategy=metadata['name'],strategy_info=metadata,mode=mode,account=account)
+        decision=custom.signal if custom else None
+        if getattr(custom,'kind','json')=='python':
+            if len(rows)>2000:raise ValueError('Avaliações Python aceitam até 2.000 velas por arquivo.')
+            deadline=time.monotonic()+30
+            def decision(history,settings):
+                if time.monotonic()>deadline:raise ValueError('Avaliação Python excedeu 30 segundos. Reduza o arquivo ou simplifique o algoritmo.')
+                return custom.signal(history,settings)
+        work=asyncio.create_task(asyncio.to_thread(backtest,rows,config,payout,decision,metadata['required_candles']))
+        try:report=await asyncio.shield(work)
+        except asyncio.CancelledError:
+            await work
+            raise
+        report.update(strategy=metadata['name'],strategy_info=metadata,symbol=asset.symbol,mode=mode,account=account)
         e.journal.db.execute('INSERT INTO reports(created,value) VALUES(?,?)',(time.time(),json.dumps(report)));e.journal.db.commit()
         return report
     finally:e.evaluating=False

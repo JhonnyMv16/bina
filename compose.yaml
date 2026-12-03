@@ -4,10 +4,14 @@ services:
     restart: unless-stopped
     init: true
     env_file: .env
+    depends_on:
+      strategy-runner:
+        condition: service_healthy
     ports:
       - "127.0.0.1:18080:18080"
     volumes:
       - robot_data:/app/data
+      - strategy_socket:/run/bina-strategies
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
@@ -21,5 +25,35 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+  strategy-runner:
+    build:
+      context: .
+      dockerfile: deploy/strategy-runner.Dockerfile
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    volumes:
+      - strategy_socket:/run/bina-strategies
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "/runner/health.py"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 3s
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 1.0
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "3"
 volumes:
+  strategy_socket:
   robot_data:

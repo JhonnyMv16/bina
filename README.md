@@ -6,16 +6,16 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Recursos
 
-Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Parâmetros e risco, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
+Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Operações, Limites de operação, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
 
 - Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
 - Páginas **Usuários** e **Minha senha**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
-- Dashboard com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
+- Dashboard dedicado ao desempenho, com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
 - Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
 - Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
 - Cadastro de credenciais Deriv no painel, tokens criptografados, alternância de conta e confirmação explícita antes de iniciar em real.
-- Biblioteca de scripts JSON: validação, cadastro de versões, download e seleção independente para demo/real.
-- Valor fixo, uma operação por vez, pagamento mínimo, intervalos entre entradas e horários permitidos.
+- Biblioteca de scripts JSON: validação, cadastro de versões, download e associação por par em Operações.
+- Até cinco pares, com estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Limites de perdas brutas, número de entradas, sequência de perdas e meta diária.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
 - Reconexão automática, sem retomar compras sozinha. Monitoramento de saldo/conexão também com o motor parado.
@@ -82,7 +82,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Antes de atualizar um robô em uso, pare as entradas no dashboard e aguarde a liquidação. `.env` e o volume de dados são preservados. O passo a passo está em [docs/AAPANEL.md](docs/AAPANEL.md).
+Antes de atualizar um robô em uso, pare as entradas em Operações e aguarde a liquidação. `.env` e o volume de dados são preservados. O passo a passo está em [docs/AAPANEL.md](docs/AAPANEL.md).
 
 O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Minha senha**, ou use a recuperação local. Não existe senha fixa distribuída no código.
 
@@ -94,7 +94,7 @@ O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cada
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
 2. Em **Contas Deriv**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
-3. Clique em **Conectar Deriv**. Confirme saldo, moeda, ativo e parâmetros antes de iniciar.
+3. Abra **Operações**, cadastre os pares e suas estratégias e confira os **Limites de operação**. Conecte a Deriv e confirme saldo, moeda e plano antes de iniciar.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
@@ -133,21 +133,32 @@ Senhas exigem pelo menos 16 caracteres. Alterar senha, redefinir acesso ou mudar
 
 O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não houver amostra mínima positiva, nenhum horário é anunciado como melhor. Os limites do dia usam o fuso `America/Bahia`. Operações de fora deste robô não entram nessas estatísticas; use contas dedicadas. Saldos antigos continuam identificados pelo horário da última consulta quando a conexão cai.
 
-## Adicionar e selecionar estratégias
+## Operações: até cinco pares, estratégias próprias
 
-Abra **Biblioteca de estratégias** como administrador. Baixe o modelo, edite as regras e envie um arquivo `.json`. Use **Validar arquivo**, depois **Cadastrar estratégia** e selecione a versão para **Demonstração** ou **Conta real**. O robô deve estar parado, sem operação pendente/aberta/incerta nem avaliação em andamento. Nada inicia automaticamente.
+Em **Operações**, adicione até cinco pares e escolha explicitamente uma estratégia para cada um. Defina valor da entrada, vencimento e se o par está ativo. Salve antes de iniciar. O dashboard contém somente desempenho; controles, análises por par e contratos em aberto ficam em Operações. A biblioteca não escolhe mais uma estratégia padrão por modo.
 
-**Arquivo base:** [`app/strategy_examples/estrategia_base.json`](app/strategy_examples/estrategia_base.json). **Contrato de leitura para desenvolvedores e IAs:** [`FORMATO_ESTRATEGIA.md`](app/strategy_examples/FORMATO_ESTRATEGIA.md). **Leitor/interpretador:** [`app/strategies.py`](app/strategies.py).
+**Limites de operação** substitui o nome “Parâmetros e risco”. Essa página explica perda diária, meta, número de entradas, quantidade de contratos simultâneos, total apostado em aberto, pagamento mínimo, horários e intervalo entre entradas do mesmo par. Os limites valem para a soma dos pares. O possível prejuízo das posições abertas é reservado antes da próxima compra. Máximo de um contrato por par; uma compra incerta bloqueia todos os pares. As compras são enviadas em sequência por um único motor; os contratos podem permanecer abertos ao mesmo tempo. Não há promessa de envio no mesmo instante.
 
-Os scripts usam o formato declarativo BINA v1: EMA, SMA, RSI simples, OHLC, comparações, cruzamentos e grupos AND/OR. Python, JavaScript, Pine Script e arquivos de outras plataformas não são executados diretamente. O script só gera CALL/PUT/nenhuma entrada; os limites de risco continuam no servidor.
+Os planos de demo/real continuam separados para preservar a conta escolhida, mas cada linha contém sua própria estratégia. Ao atualizar, o par/estratégia/valor antigos são migrados uma única vez. Limites salvos antigos preservam uma posição simultânea e a exposição anterior; altere-os conscientemente em Limites de operação para permitir mais contratos. Nenhuma atualização inicia o robô.
 
-Arquivos validados ficam no SQLite, com ID e SHA-256, não em pastas arbitrárias da VPS. Cada versão é imutável e a escolha é salva por modo. A estratégia integrada continua selecionada em instalações antigas; cadastrar um script não a substitui. Ordens, CSV e relatórios registram a identificação da estratégia. Remover uma versão sem uso não altera registros anteriores.
+## Adicionar estratégias JSON ou Python
 
-A avaliação histórica usa a estratégia selecionada na conta/modo atual. A validação do JSON não comprova rentabilidade. Mantenha o robô parado durante a avaliação; histórico extenso e muitos indicadores podem exigir tempo de processamento.
+Em **Biblioteca de estratégias**, baixe o modelo, adapte as regras/algoritmo e envie o arquivo `.json` ou `.py`. Valide e cadastre a versão. Depois associe-a ao par em **Operações**. Cadastro, remoção e edição do plano exigem motor parado, nenhuma pendência e nenhuma avaliação em andamento. Versões têm ID e SHA-256 e são imutáveis.
+
+| Formato | Arquivo base | Contrato para desenvolvedores e IAs |
+|---|---|---|
+| JSON BINA v1 | [estrategia_base.json](app/strategy_examples/estrategia_base.json) | [FORMATO_ESTRATEGIA.md](app/strategy_examples/FORMATO_ESTRATEGIA.md) |
+| Python BINA v1 | [estrategia_base.py](app/strategy_examples/estrategia_base.py) | [FORMATO_PYTHON.md](app/strategy_examples/FORMATO_PYTHON.md) |
+
+JSON combina EMA/SMA/RSI/OHLC e condições. Python permite outros indicadores e algoritmos com biblioteca padrão, até 480 velas fechadas e retorno CALL/PUT/None. Pine Script, MQL, Lua e arquivos comerciais de outras plataformas precisam ser adaptados ao contrato; não existe compatibilidade automática com qualquer arquivo.
+
+Python roda no container **strategy-runner**, sem rede, credenciais, banco ou socket Docker, com limites de recursos. O Compose configura os dois serviços automaticamente; a porta web continua 18080. No deployment Python/Supervisor, é preciso provisionar o runner isolado para usar `.py`; o app nunca executa esses scripts diretamente. Veja o [guia Python](app/strategy_examples/FORMATO_PYTHON.md). Arquivos ficam no banco persistente, incluindo scripts anteriores e histórico.
+
+A avaliação histórica exige escolher um par e usa as regras/entrada/vencimento dessa linha. JSON aceita até 100 mil velas; Python até 2 mil e orçamento de 30 segundos. Ordens, CSV e relatórios registram a versão usada. Validação de código e resultado de backtest não comprovam rentabilidade.
 
 ## Estratégia e avaliação
 
-Regra inicial: EMA 9/21 com cruzamento confirmado em vela fechada de um minuto e RSI simples de 14 períodos. Alta com RSI entre 50 e 70; baixa entre 30 e 50. Vencimento inicial de 5 minutos e valor fixo de 1 unidade da moeda da conta. Sem martingale.
+Estratégia integrada disponível para escolha explícita: EMA 9/21 com cruzamento confirmado em vela fechada de um minuto e RSI simples de 14 períodos. Alta com RSI entre 50 e 70; baixa entre 30 e 50. Vencimento inicial de 5 minutos e valor fixo de 1 unidade da moeda da conta. Sem martingale.
 
 Só considera velas completas e histórico recente contínuo. Descarta entradas mais de 12 segundos atrasadas após o fechamento. Um relógio da VPS mais de 10 segundos divergente da Deriv suspende o motor. Mantenha sincronização de horário ativa.
 
@@ -182,6 +193,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m unittest discover -s tests -v
 node --check app/static/app.js
 node --check app/static/login.js
+node --check app/static/operations.js
 bash -n deploy/start.sh deploy/prepare-aapanel.sh
 ```
 

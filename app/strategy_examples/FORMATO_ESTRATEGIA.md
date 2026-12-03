@@ -1,6 +1,8 @@
 # Scripts de estratégia BINA v1
 
-A base é **`app/strategy_examples/estrategia_base.json`**. No painel, abra **Biblioteca de estratégias → Baixar estrategia_base.json**. Copie esse arquivo, altere o nome, a versão, os indicadores e as regras, e envie o novo JSON na mesma página. A biblioteca é compartilhada pela instalação; somente administradores cadastram, selecionam e removem scripts.
+A base é **`app/strategy_examples/estrategia_base.json`**. No painel, abra **Biblioteca de estratégias → Baixar estrategia_base.json**. Copie esse arquivo, altere o nome, a versão, os indicadores e as regras, e envie o novo JSON na mesma página. A biblioteca é compartilhada pela instalação; somente administradores cadastram/removem scripts e associam versões aos pares em Operações.
+
+Este guia descreve o formato JSON. Para algoritmos além desta gramática, use [`estrategia_base.py`](estrategia_base.py) e leia [`FORMATO_PYTHON.md`](FORMATO_PYTHON.md).
 
 O arquivo é um programa declarativo de regras, interpretado por `app/strategies.py`. Não é Python, JavaScript, Pine Script, Lua ou XML da Deriv. Não existem imports, funções arbitrárias, loops, acesso à rede, banco, arquivos ou credenciais dentro do script. Converta estratégias de outras plataformas para o formato abaixo. Isso permite avaliar condições de entrada; não oferece programação de qualquer algoritmo arbitrário.
 
@@ -38,7 +40,7 @@ Cada indicador declara exatamente `type`, `period` e `source`. Tipos: `ema`, `sm
 - SMA: média aritmética móvel.
 - RSI: média simples de ganhos/perdas dos últimos N movimentos; não é RSI de Wilder. Sem movimento retorna 50; somente ganhos, 100; somente perdas, 0.
 
-A janela por decisão é fixa no histórico efetivo. Ela é igual no motor e no backtest para scripts importados. Os campos EMA rápida/lenta de **Parâmetros e risco** afetam somente a estratégia integrada, não os períodos do JSON.
+A janela por decisão é fixa no histórico efetivo. Ela é igual no motor e no backtest para scripts importados. Os campos EMA rápida/lenta da linha do par em **Operações** afetam somente a estratégia integrada, não os períodos do JSON.
 
 ## Condições
 
@@ -60,13 +62,13 @@ Use `{"all":[condição, condição]}` para AND e `{"any":[condição, condiçã
 
 1. Valide o JSON em **Validar arquivo**. A validação verifica formato e regras, não rentabilidade.
 2. Cadastre a versão. O sistema gera um identificador e SHA-256 do conteúdo normalizado e grava o JSON no SQLite, sem usar o nome do arquivo como caminho na VPS.
-3. Escolha a estratégia para **Demonstração** ou **Conta real** e confirme a seleção. Os modos são independentes e a escolha sobrevive a reinícios. O robô continua parado.
-4. Em **Avaliação histórica**, envie um CSV com a conta/modo desejado selecionado. O relatório registra nome, versão, ID e hash do script usado. O teste é uma aproximação OHLC e não comprova lucro.
+3. Abra **Operações** e associe a versão a um dos até cinco pares. Cada par tem seu próprio valor, vencimento e estratégia. Os planos de demo e real são separados; não há estratégia padrão por modo. Salvar o plano não inicia entradas.
+4. Em **Avaliação histórica**, envie um CSV escolhendo o par cadastrado e a conta/modo desejado. O relatório registra nome, versão, ID e hash do script usado. O teste é uma aproximação OHLC e não comprova lucro.
 5. Valide em demo antes de operar. Importar um script não autoriza início em real; a confirmação de início real permanece obrigatória.
 
-Versões são imutáveis. Para mudar regras, edite o JSON e incremente `version`; um mesmo nome/versão não pode representar conteúdos diferentes. A estratégia integrada é preservada como padrão ao atualizar instalações antigas. O JSON base é um exemplo semelhante à integrada; seu período e janela são fixos no arquivo e não implicam equivalência exata com a integrada configurável.
+Versões são imutáveis. Para mudar regras, edite o JSON e incremente `version`; um mesmo nome/versão não pode representar conteúdos diferentes. Ao atualizar, a configuração antiga é migrada uma única vez para uma linha de par explícita; configurações e histórico são preservados. O JSON base é um exemplo semelhante à integrada; seu período e janela são fixos no arquivo e não implicam equivalência exata com a integrada configurável.
 
-É necessário motor parado, nenhuma compra pendente/aberta/incerta e nenhuma avaliação em andamento para cadastrar, selecionar ou remover versões. Uma versão selecionada em qualquer modo não pode ser removida. Troque a seleção antes; ordens e relatórios antigos mantêm os metadados mesmo depois da remoção de uma versão sem uso. O catálogo aceita até 100 scripts além da integrada.
+É necessário motor parado, nenhuma compra pendente/aberta/incerta e nenhuma avaliação em andamento para cadastrar, selecionar ou remover versões. Uma versão associada a qualquer par em demo ou real não pode ser removida. Troque a associação ou remova o par antes; ordens e relatórios antigos mantêm os metadados mesmo depois da remoção de uma versão sem uso. O catálogo aceita até 100 scripts além da integrada.
 
 ## Limites que o script não altera
 

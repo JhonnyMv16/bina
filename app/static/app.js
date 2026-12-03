@@ -2,7 +2,8 @@
 const $=id=>document.getElementById(id);
 const pathname=window.location.pathname;
 let loaded=false,busy=false,refreshing=false,state=null,profile=null,strategyCatalog=null;
-const form=$('settings');
+const form=$('limitsForm');
+let limitsMode=null,limitsAccount='';
 const money=n=>n==null?'—':Number(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const date=n=>new Date(n*1000).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
 function toast(message){$('toast').textContent=message;$('toast').hidden=false;setTimeout(()=>{$('toast').hidden=true},7000)}
@@ -27,6 +28,7 @@ function report(r){
  const intro=document.createElement('p');intro.textContent=(r.strategy_info?r.strategy_info.name+' · v'+r.strategy_info.version+' · ':'')+'Avaliação simplificada · rentabilidade não comprovada';box.append(intro);
  const grid=document.createElement('div');grid.className='report-grid';
  for(const[label,value]of [['Operações',r.trades],['Acertos',r.win_rate+'%'],['Equilíbrio',r.break_even+'%'],['Resultado',money(r.pnl)],['Queda máxima',money(r.max_drawdown)]]){const d=document.createElement('div');d.textContent=label;const strong=document.createElement('strong');strong.textContent=value;d.append(strong);grid.append(d)}
+ if(r.symbol){const pair=document.createElement('p');pair.textContent='Par avaliado: '+r.symbol;box.append(pair)}
  box.append(grid);const note=document.createElement('p');note.textContent=r.model+' '+r.confidence_note;box.append(note);
 }
 function renderAnalytics(a){
@@ -36,6 +38,7 @@ function renderAnalytics(a){
   $('count').textContent=a.trades+' operações liquidadas';$('roi').textContent=a.roi+'%';$('drawdown').textContent='Queda máxima: '+money(a.max_drawdown);
  }
  if($('equityChart')){line('equityChart',a.daily.map(d=>d.equity));$('equityEmpty').hidden=!!a.daily.length}
+ if($('pairPerformance')){$('pairPerformance').replaceChildren();for(const p of a.by_symbol||[]){const tr=document.createElement('tr');cell(tr,p.symbol);cell(tr,p.trades);cell(tr,`${p.wins} / ${p.losses} / ${p.ties}`);cell(tr,money(p.staked));cell(tr,money(p.pnl),p.pnl<0?'negative':'positive');cell(tr,p.roi+'%');$('pairPerformance').append(tr)}}
  if(!$('hourGrid'))return;
  $('bestHour').textContent=a.best_hour?`${String(a.best_hour.hour).padStart(2,'0')}h–${String(a.best_hour.hour+1).padStart(2,'0')}h · melhor ROI observado`:'Sem faixa positiva com amostra suficiente';
  $('hourNote').textContent=a.note;$('hourGrid').replaceChildren();$('hourRows').replaceChildren();
@@ -48,31 +51,17 @@ function renderAnalytics(a){
 function renderStatus(s){
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
  $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
- $('mode').disabled=busy||s.running||s.unresolved>0;
- if($('selectedStrategy'))$('selectedStrategy').textContent='Estratégia: '+s.strategy_info.name+' · v'+s.strategy_info.version;
- if($('strategiesPage')){for(const button of document.querySelectorAll('#strategiesPage button'))button.disabled=s.running||s.evaluating||s.unresolved>0||button.dataset.inUse==='true';}
- if($('state')){
-  $('state').textContent=s.running?'Analisando o mercado':s.connected?'Robô parado':'Conecte sua conta '+s.mode;
-  $('reason').textContent=s.reason;$('setupHint').hidden=s.configured||profile?.role!=='admin';$('connection').textContent=s.connected?'Conectado':s.reconnecting?'Reconectando…':'Desconectado';$('connectionDot').classList.toggle('connected',s.connected);
-  $('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda da conta ainda não consultada';
-  $('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
-  $('start').disabled=busy||s.running||s.evaluating||!s.connected||s.unresolved>0;$('connect').disabled=busy||s.running;$('stop').disabled=busy;
-  $('start').textContent=s.mode==='real'?'Iniciar robô REAL':'Iniciar robô demo';
-  $('lossProgress').value=Math.min(100,100*s.metrics.gross_loss/s.config.daily_loss_limit);$('riskText').textContent=`${money(s.metrics.gross_loss)} de ${money(s.config.daily_loss_limit)} ${s.currency||''} em perdas brutas hoje`;
-  $('todayTrades').textContent=`${s.metrics.trades} de ${s.config.max_trades} entradas hoje · ${s.metrics.consecutive_losses} perdas seguidas · meta ${money(s.config.daily_profit_limit)}`;
- }
- if($('chart')){
-  $('chartTitle').textContent=s.config.symbol+' · 1 minuto';line('chart',s.candles.map(c=>c.close));$('chartEmpty').hidden=!!s.candles.length;
-  $('signalText').textContent=s.signal?`Última análise: ${date(s.signal.candle+60)} · ${s.signal.direction==='CALL'?'sinal de alta':s.signal.direction==='PUT'?'sinal de baixa':'sem entrada'} · ${s.signal.strategy_name||s.strategy_info.name} experimental.`:s.strategy_info.name+' · experimental, sem rentabilidade comprovada.';
-  $('calendar').textContent=!s.config.news_filter?'Filtro desativado.':s.calendar.error||(!s.calendar.configured?'Fonte não configurada.':`${s.calendar.events} eventos · atualizado ${s.calendar.updated_at?date(s.calendar.updated_at):'—'}`);
- }
- if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}loaded=true}
- if($('trades')){
-  const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};
-  $('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length;
- }
+ $('mode').disabled=busy||s.running||s.unresolved>0||s.evaluating;
+ if($('balance')){$('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda ainda não consultada'}
+ if($('balanceAge'))$('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
+ const locked=s.running||s.evaluating||s.unresolved>0;
+ if($('limitsFields'))$('limitsFields').disabled=profile?.role!=='admin'||locked;
+ if($('lossProgress')){$('lossProgress').value=Math.min(100,100*(s.metrics.gross_loss+s.exposure.stake)/s.config.daily_loss_limit);$('riskText').textContent=`Perdas: ${money(s.metrics.gross_loss)} + entradas abertas: ${money(s.exposure.stake)} de ${money(s.config.daily_loss_limit)} ${s.currency||''} no orçamento do dia.`;$('todayTrades').textContent=`${s.metrics.trades} de ${s.config.max_trades} entradas hoje · ${s.metrics.consecutive_losses} perdas seguidas`}
+ if($('strategiesPage'))for(const button of document.querySelectorAll('#strategiesPage button'))button.disabled=locked||button.dataset.inUse==='true';
+ if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}limitsMode=s.mode;limitsAccount=s.account;loaded=true}
+ if($('trades')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
- report(s.report);
+ renderOperationalUI(s);report(s.report);
 }
 async function refresh(){
  if(refreshing)return;refreshing=true;
@@ -80,15 +69,16 @@ async function refresh(){
 }
 async function action(name){
  if(busy)return;
- if(name==='start'&&state?.mode==='real'&&!window.confirm(`Iniciar operações com DINHEIRO REAL? Entrada: ${money(state.config.stake)} ${state.currency}. Limite diário de perdas: ${money(state.config.daily_loss_limit)}. A estratégia é experimental.`))return;
+ if(name==='start'&&state?.mode==='real'&&!window.confirm(`Iniciar operações com DINHEIRO REAL? Pares: ${state.operations.filter(a=>a.enabled).map(a=>a.symbol+' ('+money(a.stake)+')').join(', ')}. Máximo simultâneo: ${state.config.max_open_trades} contratos e ${money(state.config.max_open_stake)} ${state.currency}. Limite diário de perdas: ${money(state.config.daily_loss_limit)}. A estratégia é experimental.`))return;
  busy=true;try{await api(name,'POST',name==='start'?{confirm_real:state?.mode==='real'}:undefined);toast(name==='start'?'Robô iniciado.':name==='stop'?'Novas entradas interrompidas.':'Conta conectada.')}catch(e){toast(e.message)}finally{busy=false;await refresh()}
 }
 for(const name of ['connect','start','stop'])$(name)?.addEventListener('click',()=>action(name));
-$('mode')?.addEventListener('change',async e=>{try{await api('mode','POST',{mode:e.target.value});loaded=false;await refresh()}catch(err){toast(err.message);if(state)$('mode').value=state.mode}});
+$('mode')?.addEventListener('change',async e=>{
+ if(operationsDirty&&!window.confirm('Descartar alterações não salvas dos pares para trocar a conta?')){e.target.value=state.mode;return}
+ try{await api('mode','POST',{mode:e.target.value});loaded=false;operationsDirty=false;if($('assetsEditor'))await loadOperationEditor();await refresh()}catch(err){toast(err.message);if(state)$('mode').value=state.mode}
+});
 $('period')?.addEventListener('change',refresh);
-form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}data.min_payout/=100;data.allowed_hours=data.allowed_hours.split(',').map(x=>Number(x.trim()));try{await api('settings','PUT',data);toast('Parâmetros salvos.');await refresh()}catch(err){toast(err.message)}});
-$('loadSymbols')?.addEventListener('click',async()=>{try{const rows=await api('symbols');const select=$('symbols');select.replaceChildren(new Option('Escolha um ativo',''));for(const row of rows.filter(x=>!x.suspended&&x.symbol))select.append(new Option(`${row.name} (${row.symbol})`,row.symbol));select.hidden=false;toast('Confirme a disponibilidade do contrato na sua conta.')}catch(e){toast(e.message)}});
-$('symbols')?.addEventListener('change',e=>{if(e.target.value)form.elements.symbol.value=e.target.value});
+form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}data.min_payout/=100;data.allowed_hours=data.allowed_hours.split(',').map(x=>Number(x.trim()));try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){toast(err.message)}});
 $('backtest')?.addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;const body=new FormData(e.target);body.set('payout',Number(body.get('payout'))/100);try{report(await api('backtest','POST',body));toast('Avaliação concluída. É uma aproximação histórica.')}catch(err){toast(err.message)}finally{button.disabled=false}});
 for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']])$(id)?.addEventListener('submit',async e=>{e.preventDefault();try{await api('accounts/'+mode,'PUT',Object.fromEntries(new FormData(e.target)));e.target.elements.token.value='';await loadAccounts();toast('Conta salva. O robô permanece parado.');await refresh()}catch(err){toast(err.message)}});
 async function loadAccounts(){const accounts=await api('accounts');for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']]){const f=$(id),c=accounts[mode];f.elements.app_id.value=c.app_id||'';f.elements.account_id.value=c.account_id||'';$(mode+'Token').textContent=c.token_configured?'Token salvo e oculto. Deixe vazio para preservar.':'Nenhum token cadastrado.'}}
@@ -103,16 +93,18 @@ async function initialize(){
   profile=await api('auth/me');
   const isAdmin=profile.role==='admin';
   $('user').textContent=profile.username+' · '+(isAdmin?'Administrador':'Operador');
-  if($('strategyFields'))$('strategyFields').disabled=!isAdmin;
-  if($('strategyPermission'))$('strategyPermission').hidden=isAdmin;
+  for(const el of document.querySelectorAll('[data-admin]'))el.hidden=!isAdmin;
+  if($('operationsPermission'))$('operationsPermission').hidden=isAdmin;
+  if($('limitsPermission'))$('limitsPermission').hidden=isAdmin;
   if(pathname==='/settings'&&isAdmin)await loadAccounts();
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
   if(pathname==='/users'&&isAdmin)await loadUsers();
   if(pathname==='/strategies'&&isAdmin)await loadStrategies();
+  if(pathname==='/operations')await loadOperationEditor();
   await refresh();setInterval(refresh,5000);
  }catch(err){toast(err.message)}
 }
-initialize();
+document.addEventListener('DOMContentLoaded',initialize,{once:true});
 
 async function loadUsers(){
  const users=await api('users');$('userRows').replaceChildren();$('usersCount').textContent=users.length+' usuários';
@@ -149,16 +141,14 @@ $('closeMenu').addEventListener('click',()=>{$('sidebar').classList.remove('open
 
 async function loadStrategies(){
  strategyCatalog=await api('strategies');
- const choice=$('strategyChoice');choice.replaceChildren();
- for(const item of strategyCatalog.items)choice.append(new Option(item.name+' · v'+item.version,item.id));
- fillStrategySelection();$('strategyRows').replaceChildren();$('strategyCount').textContent=strategyCatalog.items.length+' estratégias';
+ $('strategyRows').replaceChildren();$('strategyCount').textContent=strategyCatalog.items.length+' estratégias';
  for(const item of strategyCatalog.items){
   const tr=document.createElement('tr'),name=document.createElement('td'),title=document.createElement('strong'),description=document.createElement('p');title.textContent=item.name;description.textContent=item.description;description.className='subtle';name.append(title,description);tr.append(name);cell(tr,item.version);cell(tr,item.required_candles+' velas');
-  const modes=Object.entries(strategyCatalog.selected).filter(([,id])=>id===item.id).map(([mode])=>mode==='real'?'Real':'Demo');cell(tr,modes.join(' / ')||'Não selecionada');
+  const modes=item.used_by.map(use=>(use.mode==='real'?'Real: ':'Demo: ')+use.symbol);cell(tr,modes.join(' / ')||'Não selecionada');
   const td=document.createElement('td');
   if(item.builtin)td.textContent='Integrada ao sistema';
   else{
-   const download=document.createElement('a');download.className='text-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar JSON';
+   const download=document.createElement('a');download.className='text-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent=item.format==='python'?'Baixar Python':'Baixar JSON';
    const remove=document.createElement('button');remove.type='button';remove.className='secondary compact';remove.textContent='Remover';remove.disabled=!!modes.length;remove.dataset.inUse=String(!!modes.length);
    remove.addEventListener('click',async()=>{if(!window.confirm('Remover a versão '+item.name+'? Ordens e relatórios serão preservados.'))return;remove.disabled=true;try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadStrategies();toast('Versão removida.')}catch(err){toast(err.message)}finally{await refresh()}});
    td.append(download,remove);
@@ -166,18 +156,6 @@ async function loadStrategies(){
   tr.append(td);$('strategyRows').append(tr);
  }
 }
-function fillStrategySelection(){
- if(!strategyCatalog)return;
- const mode=$('strategyMode').value,id=strategyCatalog.selected[mode];$('strategyChoice').value=id;
- $('strategySelectionNote').textContent=(mode==='real'?'Conta real':'Demonstração')+': '+(strategyCatalog.items.find(item=>item.id===id)?.name||'Seleção inválida')+'. Alterar a seleção não inicia o robô.';
-}
-$('strategyMode')?.addEventListener('change',fillStrategySelection);
-$('strategySelection')?.addEventListener('submit',async e=>{
- e.preventDefault();const data=Object.fromEntries(new FormData(e.target));
- if(data.mode==='real'&&!window.confirm('Alterar a estratégia da conta REAL? As regras ainda precisam ser validadas em demo. O robô permanecerá parado.'))return;
- const button=e.target.querySelector('button');button.disabled=true;
- try{await api('strategies/selection/'+data.mode,'PUT',{strategy_id:data.strategy_id});await loadStrategies();toast('Estratégia selecionada. O robô permanece parado.')}catch(err){toast(err.message)}finally{await refresh()}
-});
 async function sendStrategy(validate){
  const form=$('strategyUpload');if(!form.reportValidity())return;
  const file=form.elements.file.files[0];if(file.size>48000){toast('O script deve ter até 48 KB.');return}
@@ -185,7 +163,7 @@ async function sendStrategy(validate){
  try{
   const result=await api(validate?'strategies/validate':'strategies','POST',new FormData(form));
   $('strategyValidation').textContent=(validate?'Arquivo válido: ':'Cadastrada: ')+result.name+' · v'+result.version+' · '+result.required_candles+' velas de histórico. Isso não comprova rentabilidade.';
-  if(!validate){form.reset();await loadStrategies();toast('Script cadastrado. Escolha o modo e selecione para usar.')}
+  if(!validate){form.reset();await loadStrategies();toast('Script cadastrado. Vincule a estratégia a um par em Operações.')}
  }catch(err){$('strategyValidation').textContent=err.message;toast(err.message)}finally{for(const button of buttons)button.disabled=false;await refresh()}
 }
 $('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});

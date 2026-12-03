@@ -15,6 +15,17 @@ jobs:
           node-version: '22'
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
-      - run: node --check app/static/app.js && node --check app/static/login.js
+      - run: node --check app/static/app.js && node --check app/static/login.js && node --check app/static/operations.js
+      - run: node tests/check_ui.cjs
       - run: bash -n deploy/start.sh deploy/prepare-aapanel.sh
+      - run: cp .env.example .env && docker compose config --quiet
       - run: docker build -t bina:test .
+      - run: docker build -f deploy/strategy-runner.Dockerfile -t bina-strategy-runner:test .
+      - run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 32 --memory 256m --cpus 1 --tmpfs /tmp:size=16m,mode=1777 bina-strategy-runner:test python /runner/check.py
+      - name: Verify web and isolated runner socket
+        run: |
+          docker compose up -d --wait --wait-timeout 90
+          docker compose exec -T robot python -c "from pathlib import Path; from app.python_strategy import PythonStrategy; from app.core import Candle,Settings; s=PythonStrategy.parse(Path('/app/app/strategy_examples/estrategia_base.py').read_bytes()); s.check_ready(); rows=[Candle(epoch=i*60,open=1,high=1,low=1,close=1) for i in range(100)]; assert s.signal(rows,Settings()) is None; print('Strategy socket verified without broker credentials')"
+      - name: Clean isolated test containers
+        if: always()
+        run: test -f .env || cp .env.example .env; docker compose down -v

@@ -1,4 +1,5 @@
-BINA 2.3.0 — 03/12/2026
-70 testes automatizados aprovados; sintaxe Python, JavaScript e scripts bash verificada.
-Consulte docs/VALIDACAO.md para escopo, evidências e limitações.
-Não houve operação ou mensagem real. Rentabilidade não comprovada.
+BINA 3.0.0 — 03/12/2026
+96 testes Python na suíte: 95 aprovados localmente e 1 integração Unix reservada ao CI por bloqueio do ambiente.
+UI: 22 combinações de página/perfil em DOM/API simulados. Sintaxe Python/JS/bash conferida.
+Workflow verifica testes, build dos dois containers, contenção do runner e integração de socket.
+Consulte docs/VALIDACAO.md e Actions. Sem operações ou mensagens reais; rentabilidade não comprovada.

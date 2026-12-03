@@ -6,10 +6,11 @@ from pathlib import Path
 TEMPLATES=Path(__file__).parent/'templates'
 # path, fragment, title, description, admin only, menu group
 PAGES=(
-    ('/','dashboard','Dashboard','Resumo da conta e controle das entradas.',False,'Operação'),
+    ('/','dashboard','Dashboard','Resultados e desempenho da conta selecionada.',False,'Operação'),
+    ('/operations','operations','Operações','Até cinco pares, com uma estratégia própria para cada um.',False,'Operação'),
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
-    ('/strategy','strategy','Parâmetros e risco','Parâmetros e limites da conta selecionada.',False,'Operação'),
-    ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts e escolha qual estratégia usar em cada modo.',True,'Operação'),
+    ('/limits','limits','Limites de operação','Quanto comprometer e quando interromper novas entradas.',False,'Operação'),
+    ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
     ('/history','history','Histórico de operações','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
