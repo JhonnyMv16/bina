@@ -135,13 +135,13 @@ Os alertas de entrada são enviados após confirmação da compra. A fila possui
 
 ## Operações, limites e estratégias
 
-Abra **Operações**, adicione até cinco pares e associe uma estratégia a cada um. Salve as linhas e revise **Limites de operação** para definir quantos contratos e quanto valor total podem ficar abertos. A página explica cada limite. Dashboard mostra desempenho; conectar/iniciar/parar fica em Operações.
+Abra **Operações**, adicione até cinco pares e associe uma estratégia a cada um. Salve as linhas e defina meta de lucro/perda máxima em cada linha. **Capacidade da conta** define somente quantos contratos e quanto valor podem ficar abertos juntos. Dashboard mostra desempenho; conectar/iniciar/parar fica em Operações.
 
 A Biblioteca recebe `.json` e `.py`. Baixe um dos modelos e siga o [guia JSON](../app/strategy_examples/FORMATO_ESTRATEGIA.md) ou [guia Python](../app/strategy_examples/FORMATO_PYTHON.md). Depois associe a versão ao par. Não há estratégia padrão por modo. A escolha de conta demo/real e os planos continuam separados.
 
 No Docker, `docker compose up -d --build` também cria o serviço `strategy-runner`, sem rede/credenciais/volume de dados, para Python. Não abre outra porta nem altera o Apache. Para consultar: `docker compose ps` e `docker compose logs --tail=50 strategy-runner`. Na alternativa Supervisor, JSON funciona normalmente; `.py` requer provisionar o container isolado e acesso ao socket Unix. Não execute arquivos enviados dentro do processo web.
 
-Atualizações preservam scripts, contas, ordens e planos. A configuração antiga vira uma linha explícita uma única vez; o limite anterior de exposição é preservado. Robô reinicia parado. Pare entradas e aguarde liquidação antes de aplicar atualizações.
+Atualizações preservam scripts, contas, ordens e planos. A configuração antiga vira uma linha explícita uma única vez; o limite anterior de exposição é preservado. As paradas por meta/perda ficam gravadas por par até usar **Novo ciclo**; mudar valores ou reiniciar não as libera. O histórico anterior não é apagado. Robô reinicia parado. Pare entradas e aguarde liquidação antes de aplicar atualizações.
 
 ## Usuários pelo dashboard
 

@@ -12,6 +12,7 @@ from datetime import datetime
 from .core import TZ
 from .strategies import StrategyStore
 from .operations import OperationStore
+from .cycles import OperationCycles
 
 
 class Event(BaseModel):
@@ -82,6 +83,7 @@ class Engine:
         if broker.account:journal.account=broker.account
         self.strategies=StrategyStore(journal)
         self.operations=OperationStore(journal,self.strategies)
+        self.cycles=OperationCycles(journal,lambda symbol,cid,reason:self.notify('limits',f'{symbol} · ciclo {cid}: {reason} Novas entradas deste par interrompidas.',key=f'cycle-stop:{cid}'))
         self.analysis={};self.cursor=0;self.contract_checks={}
         self.evaluating=False
         self.calendar = calendar or Calendar()
@@ -120,7 +122,9 @@ class Engine:
         for asset in self.operations.get():
             try:meta=self.strategies.metadata(asset.strategy_id,asset.config(self.journal.config()))
             except ValueError:meta=dict(id=asset.strategy_id,name='Estratégia/configuração inválida',version='?',error=True)
-            out.append({**asset.model_dump(),'strategy':meta,'analysis':self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None))})
+            cycle=self.cycles.status(asset);analysis=dict(self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None)))
+            if cycle['stopped']:analysis['reason']=cycle['stop_reason']
+            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'analysis':analysis})
         return out
     async def start(self,confirm_real=False):
         async with self.gate:
@@ -131,11 +135,11 @@ class Engine:
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
             assets=[a for a in self.operations.get() if a.enabled];limits=self.journal.config()
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
+            assets=[a for a in assets if not self.cycles.status(a)['stopped']]
+            if not assets:raise ValueError('Todos os pares estão parados pelos próprios limites. Inicie um Novo ciclo no par desejado.')
             for asset in assets:
                 asset.config(limits);custom=self.strategies.get(asset.strategy_id)
                 if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
-            reason=self.journal.limit_reason(limits)
-            if reason:raise ValueError(reason)
             self.running=True;self.reason=f'Analisando {len(assets)} pares, cada um com sua estratégia.'
             self.journal.log(self.reason+' '+', '.join(a.symbol+' → '+a.strategy_id for a in assets))
             self.notify('connection',self.reason+' Estratégias experimentais; entradas fixas, sem martingale.')
@@ -152,6 +156,7 @@ class Engine:
             if row['account'] != self.broker.account or row['mode']!=getattr(self.broker,'mode','demo') or (self.broker.currency and row['currency'] and row['currency']!=self.broker.currency):
                 self.halt('Há operação pendente de outra conta. Restaure a configuração original para conferir.')
                 return
+            self.cycles.current(row['symbol'])
             if not row['contract_id']:
                 self.halt('Compra com confirmação incerta. Confira o extrato Deriv; não haverá reenvio automático.')
                 return
@@ -178,16 +183,17 @@ class Engine:
                 await self.broker.balance();self.last_heartbeat=time.time();self.last_balance_at=self.last_heartbeat;self.journal.currency=self.broker.currency
                 self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')));self.journal.db.commit()
             await self.settle()
+            limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled]
+            eligible=[]
+            for asset in assets:
+                cycle=self.cycles.status(asset)
+                if cycle['stopped']:self.analysis.setdefault(asset.symbol,{})['reason']=cycle['stop_reason']
+                else:eligible.append(asset)
             if not self.running:return
-            limits=self.journal.config();reason=self.journal.limit_reason(limits)
-            if reason:self.halt(reason,'limits');return
-            assets=[a for a in self.operations.get() if a.enabled]
-            if not assets:self.halt('Nenhum par ativo em Operações.');return
-            if datetime.fromtimestamp(time.time(),TZ).hour not in limits.allowed_hours:
-                self.reason='Fora dos horários de entrada configurados (Bahia).'
-                for a in assets:self.analysis.setdefault(a.symbol,{})['reason']=self.reason
-                return
-            if limits.news_filter and time.time()-self.calendar.last_try>60:await self.calendar.refresh()
+            if not eligible:
+                self.halt('Todos os pares foram parados pelos limites individuais. Use Novo ciclo no par desejado.','limits');return
+            assets=eligible
+            if any(a.news_filter for a in assets) and time.time()-self.calendar.last_try>60:await self.calendar.refresh()
             server_time=float((await self.broker.rpc({'time':1}))['time'])
             if not math.isfinite(server_time) or abs(server_time-time.time())>10:self.halt('Relógio da VPS fora de sincronia. Confira NTP.');return
             ordered=assets[self.cursor:]+assets[:self.cursor];self.cursor=(self.cursor+1)%len(assets)
@@ -198,6 +204,9 @@ class Engine:
 
     async def analyze_asset(self,asset,limits,server_time):
         state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'));config=asset.config(limits)
+        cycle=self.cycles.status(asset)
+        if cycle['stopped']:state['reason']=cycle['stop_reason'];return
+        if datetime.fromtimestamp(time.time(),TZ).hour not in asset.allowed_hours:state['reason']='Fora do horário configurado para este par.';return
         try:custom=self.strategies.get(asset.strategy_id);meta=self.strategies.metadata(asset.strategy_id,config)
         except ValueError:state['reason']='Estratégia ausente ou inválida.';self.halt(state['reason']+' Corrija o par em Operações.');return
         if config.news_filter:
@@ -220,7 +229,7 @@ class Engine:
         state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
         if not direction:state['reason']='Sem sinal da estratégia deste par.';return
         if not self.running:return
-        reason=self.journal.risk_reason(config)
+        reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
         scope,params=self.journal.scope();last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled') AND symbol=?"+scope,(asset.symbol,*params)).fetchone()[0]
         if last and time.time()-last<config.cooldown_seconds:state['reason']='Intervalo mínimo deste par em andamento.';return
@@ -231,9 +240,9 @@ class Engine:
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.running:return
         if time.time()-candle-60>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
-        reason=self.journal.risk_reason(config)
+        reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
-        try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta)
+        try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'])
         except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
         try:
             result=await self.broker.buy(proposal['id'],config.stake);cid=str(int(result['contract_id']));actual=float(result.get('buy_price',ask))

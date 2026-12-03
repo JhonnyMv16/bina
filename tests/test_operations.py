@@ -49,10 +49,10 @@ class MultiEngineTests(unittest.IsolatedAsyncioTestCase):
         self.j.save_config(Settings(max_open_trades=2,max_open_stake=2))
         await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,2);self.assertEqual(len(self.e.analysis),5)
         self.assertTrue(any('Máximo' in a['reason'] for a in self.e.analysis.values()))
-    async def test_open_exposure_is_reserved_in_daily_loss_budget(self):
+    async def test_old_shared_daily_loss_does_not_replace_individual_pair_budget(self):
         self.j.save_config(Settings(daily_loss_limit=2.5,max_open_stake=5))
-        await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,2)
-        self.assertEqual(self.j.exposure()['stake'],2)
+        await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,5)
+        self.assertEqual(self.j.exposure()['stake'],5)
     async def test_uncertain_buy_stops_every_pair_and_no_retries_after_restart(self):
         self.b.outcome=TimeoutError();await self.e.start();await self.e.cycle();await self.e.cycle()
         self.assertEqual(self.b.buys,1);self.assertFalse(self.e.running);self.assertEqual(self.j.unresolved()[0]['status'],'uncertain')
@@ -78,8 +78,8 @@ class MultiEngineTests(unittest.IsolatedAsyncioTestCase):
         self.b.rpc=AsyncMock(return_value={'time':NOW+60});self.b.candles=AsyncMock(return_value=[c.model_copy(update={'epoch':c.epoch+60}) for c in candles()])
         with patch('app.engine.time.time',return_value=NOW+60):await self.e.cycle()
         self.assertEqual(self.b.buys,1);self.assertIn('Já existe',self.e.analysis[PAIRS[0]]['reason'])
-    async def test_daily_entry_cap_rechecked_between_assets(self):
-        self.j.save_config(Settings(max_trades=2));await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,2)
+    async def test_old_shared_entry_cap_is_not_applied_to_other_pairs(self):
+        self.j.save_config(Settings(max_trades=2));await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,5)
     async def test_python_runtime_failure_stops_all_new_entries(self):
         base=Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.py';item=self.e.strategies.add(base.read_bytes(),'python')
         assets=plan();assets.assets[0].strategy_id=item['id'];self.e.operations.save(assets)
@@ -117,7 +117,7 @@ class OperationsApiTests(unittest.TestCase):
     def test_dashboard_only_performance_and_operations_persist_per_mode(self):
         text=self.c.get('/').text
         for id in ['start','stop','connect','operationPlanForm','limitsForm']:self.assertNotIn(f'id="{id}"',text)
-        self.assertIn('id="pairPerformance"',text);self.assertIn('id="operationPlanForm"',self.c.get('/operations').text);self.assertIn('O que são os limites',self.c.get('/limits').text)
+        self.assertIn('id="pairPerformance"',text);self.assertIn('id="operationPlanForm"',self.c.get('/operations').text);self.assertIn('meta de lucro',self.c.get('/limits').text.lower())
         r=self.c.put('/api/operations?mode=demo',headers=self.h,json=plan().model_dump());self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(len(self.c.get('/api/status').json()['operations']),5);self.assertNotIn('strategy_info',self.c.get('/api/status').json())
         self.assertEqual(self.c.put('/api/strategies/selection/demo',headers=self.h,json={'strategy_id':BUILTIN}).status_code,410)

@@ -1,4 +1,4 @@
-"""Explicit assignments for at most five currency pairs; shared account limits."""
+"""Explicit assignments and cycle limits for five pairs; shared account capacity."""
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from .core import Settings
 from .strategies import BUILTIN
@@ -12,13 +12,24 @@ class AssetOperation(BaseModel):
     fast:int=Field(default=9,ge=2,le=50)
     slow:int=Field(default=21,ge=3,le=100)
     enabled:bool=True
+    profit_target:float=Field(default=5,gt=0,le=10000)
+    max_loss:float=Field(default=5,ge=.35,le=10000)
+    max_trades:int=Field(default=10,ge=1,le=500)
+    max_consecutive_losses:int=Field(default=3,ge=1,le=20)
+    min_payout:float=Field(default=.8,ge=.1,le=2)
+    cooldown_seconds:int=Field(default=60,ge=0,le=86400)
+    allowed_hours:list[int]=Field(default_factory=lambda:list(range(24)),min_length=1,max_length=24)
+    news_filter:bool=False
     @model_validator(mode='after')
     def valid(self):
+        if self.stake>self.max_loss:raise ValueError('A entrada supera a perda máxima deste par.')
+        if len(self.allowed_hours)!=len(set(self.allowed_hours)) or any(h<0 or h>23 for h in self.allowed_hours):raise ValueError('Use horas únicas de 0 a 23.')
         if self.fast>=self.slow:raise ValueError('EMA rápida deve ser menor que a lenta.')
         return self
     def config(self,limits):
-        if self.stake>min(limits.daily_loss_limit,limits.max_open_stake):raise ValueError(f'{self.symbol}: a entrada supera o limite diário ou o total permitido em aberto.')
-        values=limits.model_dump();values.update(self.model_dump(exclude={'strategy_id','enabled'}))
+        if self.stake>limits.max_open_stake:raise ValueError(f'{self.symbol}: a entrada supera a capacidade total em aberto da conta.')
+        values=limits.model_dump();values.update(self.model_dump(exclude={'strategy_id','enabled','profit_target','max_loss'}))
+        values.update(daily_loss_limit=self.max_loss,daily_profit_limit=self.profit_target)
         return Settings.model_validate(values)
 
 class OperationPlan(BaseModel):
@@ -32,14 +43,6 @@ class OperationPlan(BaseModel):
 
 class LimitsInput(BaseModel):
     model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
-    daily_loss_limit:float=Field(default=5,ge=.35,le=10000)
-    daily_profit_limit:float=Field(default=5,gt=0,le=10000)
-    max_trades:int=Field(default=10,ge=1,le=500)
-    max_consecutive_losses:int=Field(default=3,ge=1,le=20)
-    min_payout:float=Field(default=.8,ge=.1,le=2)
-    news_filter:bool=False
-    allowed_hours:list[int]=Field(default_factory=lambda:list(range(24)),min_length=1,max_length=24)
-    cooldown_seconds:int=Field(default=60,ge=0,le=86400)
     max_open_trades:int=Field(default=5,ge=1,le=5)
     max_open_stake:float=Field(default=5,ge=.35,le=500)
 
@@ -47,14 +50,18 @@ class OperationStore:
     def __init__(self,journal,strategies):
         self.journal=journal;self.strategies=strategies
         for mode in ('demo','real'):
-            if journal.integration('operations_'+mode) is not None:continue
+            existing=journal.integration('operations_'+mode)
             row=journal.db.execute('SELECT value FROM config WHERE id=?',(1 if mode=='demo' else 2,)).fetchone()
             legacy=journal.integration('strategy_'+mode)
             history=journal.db.execute('SELECT 1 FROM orders WHERE mode=? LIMIT 1',(mode,)).fetchone()
-            assets=[]
-            if row or legacy or history:
+            assets=existing if existing is not None else []
+            if existing is None and (row or legacy or history):
                 c=Settings.model_validate_json(row['value']) if row else Settings()
-                assets=[AssetOperation(symbol=c.symbol,strategy_id=legacy or BUILTIN,stake=c.stake,duration_minutes=c.duration_minutes,fast=c.fast,slow=c.slow).model_dump()]
+                assets=[dict(symbol=c.symbol,strategy_id=legacy or BUILTIN,stake=c.stake,duration_minutes=c.duration_minutes,fast=c.fast,slow=c.slow,enabled=True)]
+            old=Settings.model_validate_json(row['value']) if row else Settings()
+            defaults=dict(profit_target=old.daily_profit_limit,max_loss=old.daily_loss_limit,max_trades=old.max_trades,max_consecutive_losses=old.max_consecutive_losses,min_payout=old.min_payout,cooldown_seconds=old.cooldown_seconds,allowed_hours=old.allowed_hours,news_filter=old.news_filter)
+            for asset in assets:
+                for key,value in defaults.items():asset.setdefault(key,value)
             journal.save_integration('operations_'+mode,assets)
     def get(self,mode=None):
         return OperationPlan(assets=self.journal.integration('operations_'+(mode or self.journal.mode),[])).assets

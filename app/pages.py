@@ -9,7 +9,7 @@ PAGES=(
     ('/','dashboard','Dashboard','Resultados e desempenho da conta selecionada.',False,'Operação'),
     ('/operations','operations','Operações','Até cinco pares, com uma estratégia própria para cada um.',False,'Operação'),
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
-    ('/limits','limits','Limites de operação','Quanto comprometer e quando interromper novas entradas.',False,'Operação'),
+    ('/limits','limits','Capacidade da conta','Quantidade e valor total de contratos abertos; metas e perdas são individuais.',False,'Operação'),
     ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
     ('/history','history','Histórico de operações','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),

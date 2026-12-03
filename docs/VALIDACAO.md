@@ -1,10 +1,10 @@
-# Validação BINA 3.0.0
+# Validação BINA 3.1.0
 
 Data: 03/12/2026.
 
 ## Escopo
 
-Suíte de 96 testes Python. Neste ambiente, 95 passaram e a integração por socket Unix é omitida exclusivamente porque o ambiente bloqueia criação de sockets; o workflow Linux do GitHub executa essa integração e os testes dos containers. Consulte Actions para o resultado final da publicação.
+Suíte de 120 testes Python. Neste ambiente, 119 passaram e a integração por socket Unix é omitida exclusivamente porque o ambiente bloqueia criação de sockets; o workflow Linux do GitHub executa essa integração e os testes dos containers. Consulte Actions para o resultado final da publicação.
 
 Verificadas sintaxe Python, JavaScript (app, login e operações), scripts bash, estrutura HTML (IDs únicos e referências existentes), navegação/perfis e links de documentação. O smoke test de UI usa DOM/API simulados para 22 combinações de página/perfil: separação do dashboard, permissões, limite de cinco linhas, estratégia explícita sem default em linhas novas e serialização do plano com conta/modo esperados. Isso não é inspeção visual em navegador.
 
@@ -13,6 +13,10 @@ Verificadas sintaxe Python, JavaScript (app, login e operações), scripts bash,
 Testes cobrem cinco contratos distintos em cinco pares, estratégias diferentes por par, não repetição da mesma vela, desativação, capacidade global, exposição e reserva de perdas, pausa durante proposta, confirmação real, rejeição explícita, compra incerta bloqueando todos os pares, liquidação enquanto parado e isolamento por conta/modo/moeda. Perdas consecutivas seguem a ordem de liquidação. Migração preserva plano/limites antigos e não recria uma associação após o usuário esvaziar o plano. Usuários, senhas, sessões, credenciais, parâmetros e histórico continuam cobertos pelos testes anteriores.
 
 Regras JSON são verificadas quanto a limites, chaves duplicadas, campos/indicadores desconhecidos, NaN, offsets futuros, cruzamentos, grupos e sinais conflitantes. Backtests recebem somente o passado e registram a versão/par usados. Catálogo verifica integridade, duplicação e imutabilidade; versões em uso não são removidas.
+
+## Limites individuais e parada automática
+
+Testados isolamento de metas e perdas por par, base em resultado líquido, reserva da próxima entrada, contratos abertos sem encerramento prematuro, parada por meta/perda/quantidade/perdas seguidas, persistência em banco, troca de conta/modo/dia, edição/reinclusão sem reset e novo ciclo preservando ordens. Motor simulado confirma que um par encerra e outro continua, e que todos encerrados impedem reinício global sem rearmar. APIs conferem pausa por operador, reset financeiro administrativo, pendências, confirmação real e contexto esperado. Migração de limites antigos para linhas individuais é idempotente. Capacidade da conta tem somente quantidade e total em aberto.
 
 ## Python separado
 

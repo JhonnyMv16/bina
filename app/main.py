@@ -106,7 +106,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.0.0'}
+async def health():return {'ok':True,'version':'3.1.0'}
 
 
 @app.get('/login')
@@ -201,7 +201,7 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='3.0.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.1.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -310,6 +310,39 @@ async def save_operation_plan(data:OperationPlan,mode:Literal['demo','real']=Que
         e.operations.save(data);e.reset_analysis();e.journal.log(f"Plano de {len(data.assets)} pares em {mode} salvo por {user['username']}. Robô parado.")
     return await operation_plan()
 
+class CycleRestartInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    confirm_real:bool=False
+
+
+def check_operation_context(e,mode,account):
+    if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue as operações.')
+
+
+@app.post('/api/operations/{symbol}/pause')
+async def pause_pair(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated)):
+    e=app.state.engine
+    # Synchronous stop on the DB event loop: do not wait behind an in-flight proposal.
+    # analyze_asset rechecks this durable stop immediately before reserving/sending buy.
+    check_operation_context(e,mode,account);asset=e.operations.asset(symbol)
+    result=e.cycles.stop(asset.symbol,'manual','Operação parada manualmente.')
+    e.journal.log(f"{symbol} parado por {user['username']}; contratos continuam até a liquidação.")
+    return result
+
+
+@app.post('/api/operations/{symbol}/restart')
+async def restart_pair(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
+    e=app.state.engine
+    async with e.gate:
+        check_operation_context(e,mode,account)
+        if e.evaluating or e.journal.exposure()['uncertain']:raise ValueError('Aguarde a avaliação e confira compras incertas antes de iniciar outro ciclo.')
+        if mode=='real' and not data.confirm_real:raise ValueError('Confirme explicitamente o novo ciclo em conta real.')
+        asset=e.operations.asset(symbol);asset.config(e.journal.config());result=e.cycles.restart(asset)
+        e.analysis.pop(symbol,None)
+        e.journal.log(f"Novo ciclo de {symbol} solicitado por {user['username']}. Motor {'ativo' if e.running else 'parado'}.")
+    return result
+
+
 @app.get('/api/limits',dependencies=[Depends(authenticated)])
 async def operation_limits():return LimitsInput.model_validate(app.state.engine.journal.config().model_dump(include=set(LimitsInput.model_fields)))
 
@@ -319,10 +352,10 @@ async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Que
     async with e.gate:
         strategy_idle(e)
         if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue antes de salvar.')
-        values=e.journal.config().model_dump();values.update(data.model_dump());values['stake']=min(values['stake'],data.daily_loss_limit)
+        values=e.journal.config().model_dump();values.update(data.model_dump())
         config=Settings.model_validate(values)
         for asset in e.operations.get():asset.config(config)
-        e.journal.save_config(config);e.reset_analysis();e.journal.log(f"Limites de {mode} alterados por {user['username']}.")
+        e.journal.save_config(config);e.reset_analysis();e.journal.log(f"Capacidade de {mode} alterada por {user['username']}.")
     return data
 
 @app.get('/api/strategies',dependencies=[Depends(administrator)])
@@ -410,7 +443,7 @@ async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
 
 @app.get('/api/export',dependencies=[Depends(authenticated)])
 async def export():
-    stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled','strategy_id','strategy_name','strategy_version','strategy_sha256']
+    stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled','strategy_id','strategy_name','strategy_version','strategy_sha256','cycle_id']
     writer=csv.DictWriter(stream,fieldnames=fields,extrasaction='ignore');writer.writeheader()
     for row in app.state.engine.journal.history(100000):writer.writerow(row)
     return Response('\ufeff'+stream.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=bina-operacoes.csv'})

@@ -1,5 +1,5 @@
-BINA 3.0.0 — 03/12/2026
-96 testes Python na suíte: 95 aprovados localmente e 1 integração Unix reservada ao CI por bloqueio do ambiente.
+BINA 3.1.0 — 03/12/2026
+120 testes Python na suíte: 119 aprovados localmente e 1 integração Unix reservada ao CI por bloqueio do ambiente.
 UI: 22 combinações de página/perfil em DOM/API simulados. Sintaxe Python/JS/bash conferida.
 Workflow verifica testes, build dos dois containers, contenção do runner e integração de socket.
 Consulte docs/VALIDACAO.md e Actions. Sem operações ou mensagens reais; rentabilidade não comprovada.

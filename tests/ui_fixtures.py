@@ -8,6 +8,7 @@ from app.pages import PAGES,render_page
 from app.core import Journal
 from app.strategies import StrategyStore,BUILTIN
 from app.operations import OperationStore,OperationPlan
+from app.cycles import OperationCycles
 class DOM(HTMLParser):
     def __init__(self):super().__init__();self.root={'tag':'document','attrs':{},'children':[]};self.stack=[self.root]
     def handle_starttag(self,tag,attrs):
@@ -18,8 +19,9 @@ class DOM(HTMLParser):
 j=Journal(':memory:');j.account='D';j.currency='USD';store=StrategyStore(j);ops=OperationStore(j,store)
 item=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.json').read_bytes());py=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.py').read_bytes(),'python')
 ops.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN),dict(symbol='frxGBPUSD',strategy_id=item['id'])]))
+cycles=OperationCycles(j)
 assets=[]
-for a in ops.get():assets.append({**a.model_dump(),'strategy':store.metadata(a.strategy_id,a.config(j.config())),'analysis':dict(candles=[dict(close=1),dict(close=2)],reason='Teste local',signal=None,analyzed_at=0)})
+for a in ops.get():assets.append({**a.model_dump(),'strategy':store.metadata(a.strategy_id,a.config(j.config())),'cycle':cycles.status(a),'analysis':dict(candles=[dict(close=1),dict(close=2)],reason='Teste local',signal=None,analyzed_at=0)})
 status=dict(mode='demo',account='D',running=False,connected=True,configured=True,reconnecting=False,evaluating=False,reason='Simulação local',balance=100,currency='USD',last_balance_at=0,operations=assets,exposure=dict(count=0,stake=0,uncertain=False),unresolved=0,open_orders=[],config=j.config().model_dump(),metrics=j.metrics(),trades=[],logs=[],report=None,calendar=dict(configured=False,error='',events=0,updated_at=0))
 fixtures=[]
 for role in ('admin','operator'):

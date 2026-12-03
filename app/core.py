@@ -108,9 +108,10 @@ class Journal:
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
-        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'")]:
+        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0")]:
             if name not in columns:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
+        self.db.execute('CREATE INDEX IF NOT EXISTS orders_cycle_scope ON orders(cycle_id,account,mode,symbol,settled,id)')
         # Existing saved configurations keep their previous single-position exposure.
         for row in self.db.execute('SELECT id,value FROM config').fetchall():
             value=json.loads(row['value'])
@@ -138,10 +139,10 @@ class Journal:
     def unresolved(self):
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
-    def reserve(self, account, config, candle, direction, strategy=None):
+    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0):
         strategy=strategy or {'id':'builtin:ema-rsi','name':'EMA + RSI integrada','version':'1','sha256':'builtin'}
-        cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256)
-            VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256']))
+        cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256,cycle_id)
+            VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256'],cycle_id))
         self.db.commit()  # journal BEFORE any buy request; survives process termination
         return cur.lastrowid
 
@@ -197,6 +198,15 @@ class Journal:
         if m['trades']>=config.max_trades:return 'Quantidade máxima de operações do dia atingida.'
         if m['consecutive_losses']>=config.max_consecutive_losses:return 'Limite de perdas consecutivas atingido.'
         return None
+    def capacity_reason(self,config):
+        rows=self.unresolved()
+        if any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows):return 'Existe compra sem confirmação. Todas as novas entradas estão bloqueadas.'
+        if any((self.account is not None and r['account']!=self.account) or r['mode']!=self.mode or (self.currency and r['currency'] and r['currency']!=self.currency) for r in rows):return 'Há operação de outra conta, modo ou moeda aguardando conferência.'
+        if any(r['symbol']==config.symbol for r in rows):return 'Já existe uma operação aberta neste par.'
+        if len(rows)>=config.max_open_trades:return 'Máximo de operações simultâneas da conta atingido.'
+        if sum(r['stake'] for r in rows)+config.stake>config.max_open_stake+1e-9:return 'Capacidade total em operações abertas atingida.'
+        return None
+
     def risk_reason(self,config,now=None):
         rows=self.unresolved()
         if any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows):return 'Existe compra sem confirmação. Confira o extrato; novas entradas bloqueadas.'
@@ -298,7 +308,7 @@ def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision
     for d in deals:
         equity += d['profit']; peak = max(peak, equity); drawdown = max(drawdown, peak-equity)
     return dict(strategy='EMA + RSI experimental', validation='Não comprovada',
-                model='Aproximação OHLC, sem filtros de notícias nem limites diários; pagamento fixo, entrada na abertura seguinte, sem atraso; empate devolve a entrada.',
+                model='Aproximação OHLC, sem filtros de notícias nem limites do ciclo; pagamento fixo, entrada na abertura seguinte, sem atraso; empate devolve a entrada.',
                 holdout_start=rows[start].epoch if start < len(rows) else None,
                 candles=len(rows), holdout_fraction=0.3, trades=len(deals), wins=wins, losses=losses,
                 ties=len(deals)-n, win_rate=round(p*100, 2),

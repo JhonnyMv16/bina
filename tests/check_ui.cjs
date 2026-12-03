@@ -22,7 +22,7 @@ for(const fixture of fixtures.pages){
   if(url==='/api/auth/me')data={id:1,username:'test',role:fixture.role};else if(url==='/api/status')data=status;
   else if(url.startsWith('/api/analytics?'))data=fixtures.analytics;else if(url==='/api/strategies'&&opts.method==='GET')data=catalog;
   else if(url==='/api/operations')data={mode:'demo',account:'D',assets:status.operations};
-  else if(url.startsWith('/api/operations?')&&opts.method==='PUT'){const body=JSON.parse(opts.body);assert.equal(body.assets.length,5);status.operations=body.assets.map(a=>({...a,strategy:catalog.items.find(i=>i.id===a.strategy_id),analysis:{candles:[],reason:'Saved'}}));data={ok:true};}
+  else if(url.startsWith('/api/operations?')&&opts.method==='PUT'){const body=JSON.parse(opts.body);assert.equal(body.assets.length,5);for(const a of body.assets){assert.equal(typeof a.profit_target,'number');assert.equal(typeof a.max_loss,'number');assert.ok(Array.isArray(a.allowed_hours));assert.ok(a.min_payout<=2);}status.operations=body.assets.map(a=>({...a,strategy:catalog.items.find(i=>i.id===a.strategy_id),cycle:{...fixtures.status.operations[0].cycle,profit_target:a.profit_target,max_loss:a.max_loss},analysis:{candles:[],reason:'Saved'}}));data={ok:true};}
   else if(url==='/api/users')data=[{id:1,username:'admin',role:'admin',active:1,created:1}];else if(url==='/api/accounts')data={demo:{},real:{}};else if(url==='/api/telegram')data={recent:[],queue:0};
   else if(url==='/api/strategies/validate'||url==='/api/strategies'&&opts.method==='POST')data=catalog.items[1];
   else throw Error('Unexpected API '+url);

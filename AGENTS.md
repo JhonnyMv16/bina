@@ -32,7 +32,7 @@ bash -n deploy/start.sh deploy/prepare-aapanel.sh
 
 Teste migração do banco anterior, isolamento entre contas, autenticação, rejeições e respostas perdidas ao alterar essas áreas. Não publique mudanças sem descrever o que foi verificado e quais integrações continuam sem validação autenticada.
 
-- Uma compra incerta em qualquer par bloqueia todas as novas entradas. Orçamento diário e exposição incluem os contratos abertos; máximo de um contrato por par e até cinco no total. Cooldown é por par. Perdas consecutivas seguem a ordem de liquidação. Não confundir instâncias de cálculo Python com workers de negociação: apenas o app pode comprar, com um único worker.
+- Uma compra incerta em qualquer par bloqueia todas as novas entradas. Meta/perda e contadores são por ciclo persistente de cada par; o motor usa `OperationCycles` e `capacity_reason`, sem meta diária global. `Novo ciclo` é administrativo, preserva histórico e exige confirmação real. Edição/reinício/meia-noite não liberam par encerrado. Orçamento individual reserva contratos abertos; máximo de um contrato por par e até cinco no total. Cooldown é por par. Perdas consecutivas seguem a ordem de liquidação. Não confundir instâncias de cálculo Python com workers de negociação: apenas o app pode comprar, com um único worker.
 
 ## Páginas
 

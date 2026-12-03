@@ -6,7 +6,7 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Recursos
 
-Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Operações, Limites de operação, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
+Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Operações, Capacidade da conta, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
 
 - Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
 - Páginas **Usuários** e **Minha senha**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
@@ -16,7 +16,7 @@ Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Ope
 - Cadastro de credenciais Deriv no painel, tokens criptografados, alternância de conta e confirmação explícita antes de iniciar em real.
 - Biblioteca de scripts JSON: validação, cadastro de versões, download e associação por par em Operações.
 - Até cinco pares, com estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
-- Limites de perdas brutas, número de entradas, sequência de perdas e meta diária.
+- Meta de lucro, perda máxima líquida, número de entradas e perdas seguidas individuais por ciclo de cada par.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
 - Reconexão automática, sem retomar compras sozinha. Monitoramento de saldo/conexão também com o motor parado.
 - Página Telegram: ativar categorias, cadastrar bot e chat, enviar teste e consultar estado das entregas.
@@ -94,7 +94,7 @@ O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cada
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
 2. Em **Contas Deriv**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
-3. Abra **Operações**, cadastre os pares e suas estratégias e confira os **Limites de operação**. Conecte a Deriv e confirme saldo, moeda e plano antes de iniciar.
+3. Abra **Operações**, cadastre os pares e suas estratégias e confira os limites individuais de cada par e a **Capacidade da conta**. Conecte a Deriv e confirme saldo, moeda e plano antes de iniciar.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
@@ -137,9 +137,17 @@ O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não ho
 
 Em **Operações**, adicione até cinco pares e escolha explicitamente uma estratégia para cada um. Defina valor da entrada, vencimento e se o par está ativo. Salve antes de iniciar. O dashboard contém somente desempenho; controles, análises por par e contratos em aberto ficam em Operações. A biblioteca não escolhe mais uma estratégia padrão por modo.
 
-**Limites de operação** substitui o nome “Parâmetros e risco”. Essa página explica perda diária, meta, número de entradas, quantidade de contratos simultâneos, total apostado em aberto, pagamento mínimo, horários e intervalo entre entradas do mesmo par. Os limites valem para a soma dos pares. O possível prejuízo das posições abertas é reservado antes da próxima compra. Máximo de um contrato por par; uma compra incerta bloqueia todos os pares. As compras são enviadas em sequência por um único motor; os contratos podem permanecer abertos ao mesmo tempo. Não há promessa de envio no mesmo instante.
+Em cada linha de **Operações**, configure **Meta de lucro deste par** e **Perda máxima líquida deste par**. Os valores usam o resultado líquido realizado (contratos liquidados) do ciclo daquele par. O resultado de EUR/USD não é somado ao de GBP/USD para decidir sua parada. Quantidade de entradas, perdas seguidas, pagamento mínimo, intervalo, horários e calendário também são individuais.
 
-Os planos de demo/real continuam separados para preservar a conta escolhida, mas cada linha contém sua própria estratégia. Ao atualizar, o par/estratégia/valor antigos são migrados uma única vez. Limites salvos antigos preservam uma posição simultânea e a exposição anterior; altere-os conscientemente em Limites de operação para permitir mais contratos. Nenhuma atualização inicia o robô.
+Ao atingir a meta ou a perda máxima, novas entradas param **só naquele par**, com motivo e progresso visíveis. O bloqueio é persistido no banco e não desaparece ao reiniciar, trocar de conta, editar a configuração ou virar o dia. Se todos os pares habilitados estiverem encerrados, o motor para. Contratos abertos continuam até a liquidação.
+
+Um administrador usa **Novo ciclo** no par para zerar seus contadores operacionais, preservando todo o histórico anterior. Se o motor estiver ativo, esse par poderá voltar a entrar; se estiver parado, continua parado. Novo ciclo exige que o par não tenha contrato pendente, não haja compra incerta na instalação e não haja avaliação em andamento. Em real exige confirmação explícita. Operadores podem **Parar este par**, mas não reiniciar o orçamento financeiro.
+
+A próxima entrada só é autorizada se `resultado líquido do ciclo − valor aberto do par − próxima entrada ≥ −perda máxima`. Se a margem restante for menor que a entrada fixa, o ciclo pode parar antes do valor exato, com motivo **Margem de perda insuficiente**. Metas podem ser ultrapassadas pelo lucro da última liquidação; não se trata de venda antecipada ou trava no lucro flutuante.
+
+**Capacidade da conta** controla apenas quantidade de contratos simultâneos (1–5) e soma de entradas em aberto. Não existe meta/perda máxima global interrompendo outros pares. Compra incerta continua bloqueando todas as novas entradas. Compras são enviadas em sequência por um único motor; os contratos podem permanecer abertos juntos, sem envio atômico no mesmo instante.
+
+Na atualização, limites antes compartilhados são copiados para os pares existentes uma única vez, sem sobrescrever limites individuais já salvos. Os ciclos novos contam as próximas operações; contratos antigos ainda abertos são vinculados ao ciclo para sua liquidação, mas o histórico já liquidado não é reaproveitado como resultado do novo ciclo. Planos e histórico de demo/real permanecem separados, e a capacidade anterior é preservada. O robô reinicia parado.
 
 ## Adicionar estratégias JSON ou Python
 
@@ -164,7 +172,7 @@ Só considera velas completas e histórico recente contínuo. Descarta entradas 
 
 A avaliação CSV exige `epoch,open,high,low,close`, entre 200 e 100.000 velas contínuas de um minuto em ordem. A decisão usa somente dados anteriores à entrada; a execução é aproximada pela abertura seguinte. Avalia as regras fixas nos últimos 30% do arquivo, sem otimização automática.
 
-**Limitações do backtest:** OHLC não reproduz ticks, execução, recusas, atrasos ou pagamentos variáveis. O pagamento é fixo informado pelo usuário, empate devolve entrada, e os limites diários/filtro de notícias não são aplicados nesse modelo. Não é uma reprodução exata do robô conectado. Reutilizar o mesmo trecho para ajustar regras invalida a ideia de amostra independente. O intervalo de Wilson exibido é apenas descritivo e não comprova lucro futuro.
+**Limitações do backtest:** OHLC não reproduz ticks, execução, recusas, atrasos ou pagamentos variáveis. O pagamento é fixo informado pelo usuário, empate devolve entrada, e os limites do ciclo/filtro de notícias não são aplicados nesse modelo. Não é uma reprodução exata do robô conectado. Reutilizar o mesmo trecho para ajustar regras invalida a ideia de amostra independente. O intervalo de Wilson exibido é apenas descritivo e não comprova lucro futuro.
 
 ## Calendário externo
 

@@ -1,4 +1,4 @@
-# BINA 3 — contexto para desenvolvedores e IAs
+# BINA 3.1 — contexto para desenvolvedores e IAs
 
 ## Escopo e páginas
 
@@ -8,7 +8,7 @@ Uma instalação, um motor de negociação, uma conta Deriv selecionada, até ci
 |---|---|
 | `/` | Somente desempenho: saldo, métricas, evolução e resultado por par |
 | `/operations` | Conectar/iniciar/parar, editar até cinco pares, acompanhar análise e contratos |
-| `/limits` | Explicações e limites financeiros/operacionais compartilhados pela conta |
+| `/limits` | Somente capacidade: quantidade e valor de contratos simultâneos |
 | `/strategies` | Biblioteca de versões JSON/Python; não seleciona uma estratégia global |
 | `/market` | Escolha do par para ver o gráfico de velas e calendário |
 | `/backtest` | Escolha de par, CSV e relatório das regras desse par |
@@ -23,6 +23,7 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 |---|---|
 | `app/core.py` | Modelos, indicadores integrados, SQLite, métricas, exposição e backtest |
 | `app/operations.py` | Até cinco associações explícitas e migração do plano anterior |
+| `app/cycles.py` | Resultados por ciclo de cada par, parada persistente e novo ciclo manual |
 | `app/engine.py` | Agendamento por par, controles, compra, liquidação, heartbeat/reconexão |
 | `app/strategies.py` | Gramática JSON, biblioteca imutável, hash e metadados |
 | `app/python_strategy.py` | Metadados Python por AST e cliente do serviço isolado; nunca executa código importado |
@@ -36,11 +37,17 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 
 Um worker ASGI e um `engine.gate` serializam mutações e compras. Não escale esse motor horizontalmente. O serviço Python só calcula direções e não negocia. Reinício/reconexão nunca reativam entradas.
 
-Em cada ciclo: consulta saldo quando necessário, confere todos os contratos conhecidos, verifica limites globais e relógio, e percorre os pares habilitados em ordem rotativa. Cada par tem estado próprio: velas, último minuto avaliado, sinal, horário e motivo. Transportes/compras usam uma única conexão e são enviados em sequência; contratos em pares diferentes podem permanecer abertos simultaneamente. Não há envio atômico de cinco compras no mesmo instante. Histórico do mesmo minuto já avaliado não é requisitado novamente; contratos são conferidos no máximo uma vez a cada 10 s por ID, deixando margem para propostas/compras com até cinco posições. Os [limites oficiais da API](https://developers.deriv.com/docs/limits/) podem mudar; uma falha continua pausando entradas, sem reenvio de compra.
+Em cada ciclo: consulta saldo quando necessário, confere todos os contratos conhecidos, verifica a capacidade, os ciclos individuais e o relógio, e percorre os pares habilitados em ordem rotativa. Cada par tem estado próprio: velas, último minuto avaliado, sinal, horário e motivo. Transportes/compras usam uma única conexão e são enviados em sequência; contratos em pares diferentes podem permanecer abertos simultaneamente. Não há envio atômico de cinco compras no mesmo instante. Histórico do mesmo minuto já avaliado não é requisitado novamente; contratos são conferidos no máximo uma vez a cada 10 s por ID, deixando margem para propostas/compras com até cinco posições. Os [limites oficiais da API](https://developers.deriv.com/docs/limits/) podem mudar; uma falha continua pausando entradas, sem reenvio de compra.
 
 Somente velas completas, ordenadas e contínuas entram no sinal. Histórico suficiente é exigido pela estratégia. Relógio da VPS com mais de 10 s de divergência pausa o motor. Sinais com mais de 12 s após o fechamento são descartados, inclusive após cálculo/proposta; script lento não autoriza entrada atrasada.
 
-Cada sinal passa pelos mesmos controles: no máximo um contrato por par, máximo global de 1–5 posições, soma das entradas em aberto, orçamento diário de perdas, meta, quantidade diária, perdas consecutivas, intervalo por par, horários, calendário (se ativo), saldo, pagamento e preço máximo. Orçamento reserva `perdas brutas liquidadas hoje + stake ainda em aberto + próxima entrada`, incluindo contratos de dias anteriores. Ganhos não liberam novamente o orçamento de perdas. Perdas consecutivas seguem `settled DESC, id DESC`, não a ordem de criação.
+Cada par possui `profit_target`, `max_loss`, `max_trades`, `max_consecutive_losses`, `min_payout`, `cooldown_seconds`, `allowed_hours` e `news_filter`. Meta/perda são pelo resultado líquido realizado do ciclo, sem reset diário. Controles globais ativos são apenas capacidade (1–5 contratos, valor total em aberto), credenciais/modo, relógio, saldo e bloqueio de compra incerta. `Journal.risk_reason`/`limit_reason` antigos permanecem para compatibilidade interna; o motor não os usa para aplicar metas globais. Usa `Journal.capacity_reason` e `OperationCycles.entry_reason`.
+
+Tabela `operation_cycles`: ID, conta/modo/par/moeda, criação e parada/código/motivo. A ordem grava `cycle_id` antes da compra. Resultados e contadores consultam somente esse ID/conta/modo/par; perdas consecutivas seguem liquidação. Meta atingida, perda máxima, quantidade de entradas, perdas seguidas ou margem insuficiente encerram o ciclo. O evento é logado/notificado uma vez. O motivo é latched: editar limites, desabilitar/reincluir par, trocar modo, reiniciar o motor ou virar o dia não zera o bloqueio. Cada operação em status retorna resumo/progresso/motivo do ciclo. Se todos os pares habilitados estiverem encerrados, o motor para; liquidações continuam sendo acompanhadas.
+
+O orçamento individual exige `pnl_realizado − stake_aberto_do_par − próxima_entrada >= −max_loss`. Se ainda existe contrato aberto, a margem reservada apenas impede outra entrada; não encerra o ciclo prematuramente por uma reserva que pode ser devolvida em liquidação positiva. Sem aberto, margem menor que a entrada fixa encerra com código `budget`. Não confundir perda máxima líquida com soma bruta de perdas exibida no dashboard de desempenho.
+
+`POST /api/operations/{symbol}/pause` para novas entradas daquele par, sem vender contratos. Operador pode pausar. A pausa individual grava o latch sincronamente no event loop sem aguardar o gate de uma proposta em andamento; a guarda final antes de reservar/comprar observa essa parada. Não altera configuração nem cria novo ciclo nessa fase. `POST /api/operations/{symbol}/restart` é administrativo: confere conta/modo esperados, ausência de pendência do par, compra incerta em toda instalação, avaliação e confirmação real. Cria novo ciclo sem apagar ordens antigas. Pode rearmar um par enquanto outros contratos confirmados continuam; se o motor estiver ativo, esse par pode voltar a entrar. Motor parado não é iniciado pelo endpoint. Uma compra incerta continua sendo um bloqueio global, independentemente dos ciclos.
 
 Uma ordem `pending` é gravada/commitada antes de `buy`, com unicidade conta/símbolo/vela e snapshot ID/nome/versão/hash. Resposta válida vira `open`; recusa explícita vira `rejected`; confirmação perdida/inválida vira `uncertain`. Qualquer `pending`/`uncertain` ou operação de outra conta/modo/moeda bloqueia todos os pares. Não há reenvio automático; restaure a configuração e confira o extrato. O sistema não alega exactly-once pela rede.
 
@@ -50,11 +57,11 @@ Parar marca `running=False` imediatamente, antes de esperar a seção crítica; 
 
 SQLite WAL, `synchronous=FULL`, conexão única usada no event loop. Cálculo de backtest vai para thread com dados/definições capturados, sem conexão SQLite.
 
-`integrations.operations_demo` e `operations_real` guardam arrays de até cinco linhas. Ausência é migrada uma única vez da configuração/seleção antiga, se existia configuração, seleção ou histórico; nova instalação começa com plano vazio. Depois disso, lista vazia é uma escolha explícita, sem fallback. As chaves históricas `strategy_demo/real` existem somente para migração; não controlam o motor. O antigo endpoint de seleção por modo responde 410.
+`integrations.operations_demo` e `operations_real` guardam arrays de até cinco linhas. Ausência é migrada uma única vez da configuração/seleção antiga, se existia configuração, seleção ou histórico; nova instalação começa com plano vazio. Depois disso, lista vazia é uma escolha explícita, sem fallback. Linhas antigas sem limites individuais recebem cópia dos valores antes globais; valores individuais presentes não são sobrescritos. `cycle_id=0` marca histórico legado: só ordens ainda pendentes são adotadas pelo novo ciclo; liquidações históricas continuam no desempenho, fora dos contadores novos. As chaves históricas `strategy_demo/real` existem somente para migração; não controlam o motor. O antigo endpoint de seleção por modo responde 410.
 
-Configurações salvas antes da versão 3 recebem `max_open_trades=1` e `max_open_stake=stake_anterior`. Não elevar exposição automaticamente. Novas configurações têm até cinco posições/5 unidades de exposição, sempre limitadas também pelo orçamento. Ativo/entrada/vencimento antigos ainda existem no modelo legado para compatibilidade/migração; execução e backtest usam os valores explícitos da linha de operação. Não use esses campos como uma seleção global.
+Configurações salvas antes da versão 3 recebem `max_open_trades=1` e `max_open_stake=stake_anterior`. Não elevar exposição automaticamente. Novas configurações têm até cinco posições/5 unidades de exposição, sempre sujeitas aos limites individuais de cada ciclo. Ativo/entrada/vencimento antigos ainda existem no modelo legado para compatibilidade/migração; execução e backtest usam os valores explícitos da linha de operação. Não use esses campos como uma seleção global.
 
-Tabelas: `users`, `sessions`, `login_attempts`, `config`, `integrations`, `orders`, `strategies`, `logs`, `reports`, `notifications`. Migrações preservam usuários, hashes, chaves, scripts, IDs e pendências. `strategies.kind` é adicionado com padrão `json` às bibliotecas existentes. Ordens antigas mantêm o snapshot da estratégia integrada. Scripts novos são imutáveis, identificados pelo conteúdo e com SHA-256 verificado no carregamento. Mesmo nome/versão não aceita conteúdo diferente.
+Tabelas: `users`, `sessions`, `login_attempts`, `config`, `integrations`, `orders`, `strategies`, `operation_cycles`, `logs`, `reports`, `notifications`. Migrações preservam usuários, hashes, chaves, scripts, IDs e pendências. `strategies.kind` é adicionado com padrão `json` às bibliotecas existentes. Ordens antigas mantêm o snapshot da estratégia integrada. Scripts novos são imutáveis, identificados pelo conteúdo e com SHA-256 verificado no carregamento. Mesmo nome/versão não aceita conteúdo diferente.
 
 Uma versão associada a qualquer par de demo/real, mesmo desativado, não pode ser removida. Remover versão sem uso preserva snapshots em ordens/relatórios. Catálogo: até 100 arquivos de até 48.000 bytes.
 
@@ -70,9 +77,9 @@ O runner suporta biblioteca padrão e função `analyze(candles, parameters) -> 
 
 Login obrigatório em todas as páginas privadas/APIs. Admin cadastra/remove scripts, edita pares/limites/contas/Telegram/usuários. Operador acompanha e inicia/para com a configuração salva e altera a própria senha. Permissões são conferidas no backend. Contas, Telegram, biblioteca e usuários são páginas administrativas; operações/limites mostram conteúdo de leitura a operadores.
 
-Novas APIs: `GET/PUT /api/operations`, `GET/PUT /api/limits`; catálogo e uploads em `/api/strategies`; modelos/guias com `?format=json|python`; source e DELETE por ID. PUT de operações/limites exige `mode` e conta esperados na query e rejeita se a conta mudou, prevenindo gravação de um rascunho em outro ambiente.
+Novas APIs: `GET/PUT /api/operations`, `GET/PUT /api/limits`; catálogo e uploads em `/api/strategies`; modelos/guias com `?format=json|python`; source e DELETE por ID. PUT de operações/capacidade e controles de ciclo exigem `mode` e conta esperados na query e rejeita se a conta mudou, prevenindo gravação de um rascunho em outro ambiente.
 
-Demais rotas preservadas: auth, status, accounts, mode, connect, start/stop, symbols, analytics/orders/export, telegram, backtest/report. `/api/settings` é legado e não muda associações explícitas. Mutações exigem `X-Robot-Request: 1`; sem CORS permissivo; CSP e dados inseridos via `textContent`.
+Demais rotas preservadas: auth, status, accounts, mode, connect, start/stop, symbols, analytics/orders/export, telegram, backtest/report. `/api/settings` é legado e não muda associações ou limites individuais explícitos. Campos antigos `daily_loss_limit`/`daily_profit_limit` são usados só na migração e como nomes do objeto de parâmetros do algoritmo, preenchidos a partir do limite individual; não implementam meta diária global. Mutações exigem `X-Robot-Request: 1`; sem CORS permissivo; CSP e dados inseridos via `textContent`.
 
 Senha scrypt com salt; sessões aleatórias de 32 bytes por SHA-256, cookie HttpOnly/SameSite Strict/Secure por padrão, validade 12 h. Alteração de senha/perfil/estado revoga sessões. Rate limit de login por IP; último administrador e autodesativação protegidos. PATs e Telegram usam Fernet com `data/app.key`, nunca retornam em GET/logs. Preserve banco E chave nos backups.
 
@@ -80,7 +87,7 @@ Senha scrypt com salt; sessões aleatórias de 32 bytes por SHA-256, cookie Http
 
 Não somar demo/real/contas/moedas diferentes. Dashboard usa liquidações no período; análise por par soma registros desse par; ranking por hora da Bahia é retrospectivo, mínimo 20 liquidações e ROI positivo. Não escolhe estratégia sozinho nem prevê ganho.
 
-Backtest exige escolher um par cadastrado, captura sua versão/configuração/modo/conta e usa somente o passado, entrada aproximada na abertura seguinte e últimos 30% do arquivo. JSON: até 100 mil velas. Python: até 2 mil e orçamento de 30 s (mais término da chamada em curso). Avaliação bloqueia início/edição; cancelamento espera o trabalho protegido terminar antes de liberar o estado. Não aplica calendário, limites diários, latência ou pagamento variável. Registra versão/hash/par no relatório. Não é comprovação de lucro.
+Backtest exige escolher um par cadastrado, captura sua versão/configuração/modo/conta e usa somente o passado, entrada aproximada na abertura seguinte e últimos 30% do arquivo. JSON: até 100 mil velas. Python: até 2 mil e orçamento de 30 s (mais término da chamada em curso). Avaliação bloqueia início/edição; cancelamento espera o trabalho protegido terminar antes de liberar o estado. Não aplica calendário, limites do ciclo, latência ou pagamento variável. Registra versão/hash/par no relatório. Não é comprovação de lucro.
 
 Heartbeat/reconexão e outbox Telegram continuam independentes: falha de alerta não reenvia compra; reconexão deixa o motor parado; contratos conhecidos continuam sendo conferidos. Fila tem deduplicação local e até cinco tentativas, sem garantia de entrega única pela rede. Sem internet/energia, não existe alerta imediato pela própria VPS.
 

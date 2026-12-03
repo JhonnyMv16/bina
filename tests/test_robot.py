@@ -160,7 +160,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.buys,1);self.assertEqual(self.j.history()[0]['status'],'rejected')
         self.assertFalse(self.e.running)
     async def test_news_filter_without_source_blocks(self):
-        self.j.save_config(Settings(news_filter=True))
+        assets=self.e.operations.get();assets[0].news_filter=True;self.e.operations.save(OperationPlan(assets=assets))
         await self.e.start();await self.e.cycle();self.assertEqual(self.b.buys,0)
     async def test_settles_while_paused(self):
         i=self.j.reserve(self.b.account,Settings(),100,'CALL');self.j.update(i,status='open',contract_id='7')
