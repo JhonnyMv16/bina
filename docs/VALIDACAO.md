@@ -18,6 +18,10 @@ Os testes abrangem respostas de compra perdidas, persistência de pendência, du
 
 App ID, token e ID da conta são cadastrados exclusivamente no painel e persistidos no banco. Foram adicionados testes de instalação sem perguntas de corretora, preservação do `.env` existente, ausência de fallback para credenciais de ambiente, edição/reinício das contas demo e real e restauração segura do cadastro de conta antiga com pendências. Nenhuma integração externa foi acionada por esses testes.
 
+## Porta e atualização da instalação
+
+A porta padrão é **18080** no processo Python, no servidor do container, no healthcheck Docker, no mapeamento local do Compose e nos exemplos de proxy do aaPanel. A configuração foi conferida para manter esses pontos consistentes. A documentação inclui consulta de saúde após iniciar e os comandos de atualização do GitHub seguidos de reconstrução da imagem. Nenhuma porta foi alterada diretamente em uma VPS do usuário.
+
 ## O que esses testes não comprovam
 
 As respostas Deriv e Telegram nos testes são simuladas. Não houve envio de operação autenticada, movimentação de conta real ou mensagem real. Dados do backtest dos testes são sintéticos e não demonstram rentabilidade.

@@ -7,6 +7,6 @@ COPY --chown=robot:robot app ./app
 COPY --chown=robot:robot tools.py ./tools.py
 RUN mkdir -p /app/data && chown robot:robot /app/data
 USER robot
-EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-access-log"]
+EXPOSE 18080
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18080/health',timeout=3)"
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18080", "--workers", "1", "--no-access-log"]

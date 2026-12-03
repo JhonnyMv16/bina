@@ -8,4 +8,4 @@ fi
 set -a
 source .env
 set +a
-exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${PORT:-8080}" --workers 1 --no-access-log
+exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${PORT:-18080}" --workers 1 --no-access-log

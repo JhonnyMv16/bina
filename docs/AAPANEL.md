@@ -34,8 +34,8 @@ Se o aaPanel usa outro caminho de Python, substitua `python3.12` por esse caminh
 
 Se usar o usuário `www`, dê a ele somente as permissões necessárias no projeto. Não use `chmod 777`. `.env` deve ter permissão 600 e pertencer ao usuário do processo, ou uma configuração equivalente de acesso restrito. `data/` deve ser gravável pelo processo e não servida pelo Nginx. A chave `data/app.key` é criada com permissão 600.
 
-5. Inicie o processo e confira o log. O serviço escuta em `127.0.0.1:8080`. A variável `PORT` pode alterar a porta na instalação Python, se necessário.
-6. Em **Website → Proxy Project** (ou proxy reverso do site), crie o subdomínio e direcione para `http://127.0.0.1:8080`. Ative certificado HTTPS e redirecionamento de HTTP para HTTPS.
+5. Inicie o processo e confira o log. O serviço escuta em `127.0.0.1:18080`. A variável `PORT` pode alterar a porta na instalação Python, se necessário.
+6. Em **Website → Proxy Project** (ou proxy reverso do site), crie o subdomínio e direcione para `http://127.0.0.1:18080`. Ative certificado HTTPS e redirecionamento de HTTP para HTTPS.
 7. Preserve Host e encaminhe corretamente IP real/`X-Forwarded-Proto`; o arquivo `deploy/nginx-proxy.conf.example` mostra o trecho. O aplicativo confia no proxy local via configuração padrão do Uvicorn. Não confie em cabeçalhos de clientes externos diretamente. Limite uploads a 9 MB.
 8. Acesse `https://SEU-SUBDOMINIO/login`, faça login e configure suas contas/Telegram.
 
@@ -51,9 +51,24 @@ docker compose up -d --build
 docker compose ps
 ```
 
+### Depois do `docker compose up -d --build`
+
+Confira se o container está ativo e se a aplicação responde:
+
+```bash
+docker compose ps
+curl http://127.0.0.1:18080/health
+```
+
+A resposta deve conter `"ok":true`. Se ainda estiver iniciando, consulte os logs abaixo e aguarde a inicialização antes de repetir a consulta. Se aparecer um erro de bind/porta ocupada, verifique o processo que já usa 18080 na VPS antes de iniciar.
+
+Depois crie o proxy reverso do domínio no aaPanel apontando para `http://127.0.0.1:18080`, ative HTTPS e abra `https://SEU-SUBDOMINIO/login`. O usuário inicial é `admin`, com a senha exibida pelo `configure.py`. App ID, token e IDs Deriv são cadastrados em **Contas e segurança** depois do login.
+
+Se o site já estava configurado para a porta anterior, altere o destino do proxy para **18080**. Não é necessário criar outro container ou outro banco.
+
 O aaPanel também permite importar `compose.yaml`; use a pasta completa como contexto de build e mantenha o `.env` nela. Os dados ficam no volume nomeado `robot_data`. Use um único serviço/worker.
 
-Crie o mesmo proxy HTTPS para `127.0.0.1:8080`. A porta publicada está limitada ao loopback da VPS. Não publique outra cópia do mesmo robô nem configure múltiplas réplicas. Não desative o bloqueio de instância.
+Crie o mesmo proxy HTTPS para `127.0.0.1:18080`. A porta publicada está limitada ao loopback da VPS. Não publique outra cópia do mesmo robô nem configure múltiplas réplicas. Não desative o bloqueio de instância.
 
 Para consultar logs:
 
@@ -124,13 +139,23 @@ Guarde o `.env` separadamente. Para restaurar, pare o serviço, preserve o estad
 
 ## Atualizar pelo GitHub
 
-Pare novas entradas pelo painel, espere todas as ordens liquidarem e faça backup. Depois:
+Pare novas entradas pelo painel, espere todas as ordens liquidarem e faça backup. No terminal do aaPanel, entre na pasta original do projeto; ajuste o caminho abaixo se você instalou em outro local.
+
+Para instalação Docker:
 
 ```bash
-git pull --ff-only
+cd /www/wwwroot/bina
+git pull --ff-only origin main
+docker compose up -d --build
+docker compose ps
+curl http://127.0.0.1:18080/health
 ```
 
-Na opção Python, reinstale os requisitos com `.venv/bin/pip install -r requirements.txt` e reinicie pelo Supervisor. No Docker, execute `docker compose up -d --build`. O sistema reinicia parado e exige conectar/iniciar novamente. Preserve `data/`, `.env` e o volume.
+O `git pull` baixa as mudanças do GitHub. O `docker compose up -d --build` reconstrói e recria o serviço com o código novo. Rodar apenas `docker compose restart` não reconstrói a imagem.
+
+Na instalação Python, execute `git pull --ff-only origin main`, reinstale os requisitos com `.venv/bin/pip install -r requirements.txt` e reinicie o processo pelo Supervisor.
+
+O sistema reinicia parado e exige conectar/iniciar novamente. Continue usando a mesma pasta e o mesmo projeto Compose para manter o volume. Preserve `data/`, `.env` e o volume; não use `docker compose down -v`. Se a porta do serviço mudou, atualize também o proxy do aaPanel.
 
 ## Compra sem confirmação
 

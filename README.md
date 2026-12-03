@@ -39,7 +39,7 @@ Depois configure um processo do Supervisor com o comando:
 /bin/bash /www/wwwroot/bina/deploy/start.sh
 ```
 
-Use o diretório de execução `/www/wwwroot/bina`, **um processo** e um usuário sem privilégios com permissão na pasta do projeto. Configure um site de proxy com HTTPS apontando para `http://127.0.0.1:8080`. O nome do binário Python no seu aaPanel pode diferir; informe o caminho correto ao script.
+Use o diretório de execução `/www/wwwroot/bina`, **um processo** e um usuário sem privilégios com permissão na pasta do projeto. Configure um site de proxy com HTTPS apontando para `http://127.0.0.1:18080`. O nome do binário Python no seu aaPanel pode diferir; informe o caminho correto ao script.
 
 O instalador não instala Python, não muda outros sites e não altera o firewall. Requer Python 3.12+ com `venv`, `pip`, OpenSSL/scrypt e acesso aos pacotes Python. Se preferir Docker:
 
@@ -47,6 +47,25 @@ O instalador não instala Python, não muda outros sites e não altera o firewal
 python3 configure.py
 docker compose up -d --build
 ```
+
+Depois de iniciar pelo Docker, confira o container e a resposta da aplicação:
+
+```bash
+docker compose ps
+curl http://127.0.0.1:18080/health
+```
+
+A resposta deve conter `"ok":true`. Em seguida, crie no aaPanel um proxy reverso para `http://127.0.0.1:18080`, ative HTTPS no domínio e acesse `/login`. Se o proxy já existia usando a porta anterior, atualize o destino para 18080.
+
+Para trazer futuras alterações do GitHub e aplicar na instalação Docker, execute na mesma pasta do projeto:
+
+```bash
+git pull --ff-only origin main
+docker compose up -d --build
+docker compose ps
+```
+
+Antes de atualizar um robô em uso, pare as entradas no dashboard e aguarde a liquidação. `.env` e o volume de dados são preservados. O passo a passo está em [docs/AAPANEL.md](docs/AAPANEL.md).
 
 O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Contas e segurança**, ou use a recuperação local. Não existe senha fixa distribuída no código.
 

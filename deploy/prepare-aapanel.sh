@@ -11,4 +11,4 @@ fi
 mkdir -p data
 chmod 700 data
 printf '%s\n' 'Pronto. No Supervisor do aaPanel, use /bin/bash /CAMINHO/DO/PROJETO/deploy/start.sh'
-printf '%s\n' 'Diretório de execução: pasta deste projeto; um processo; proxy HTTPS para 127.0.0.1:8080.'
+printf '%s\n' 'Diretório de execução: pasta deste projeto; um processo; proxy HTTPS para 127.0.0.1:18080.'
