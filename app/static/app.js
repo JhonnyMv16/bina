@@ -46,7 +46,7 @@ function renderStatus(s){
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
  $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
  $('state').textContent=s.running?'Analisando o mercado':s.connected?'Robô parado':'Conecte sua conta '+s.mode;
- $('reason').textContent=s.reason;$('connection').textContent=s.connected?'Conectado':s.reconnecting?'Reconectando…':'Desconectado';$('connectionDot').classList.toggle('connected',s.connected);
+ $('reason').textContent=s.reason;$('setupHint').hidden=s.configured;$('connection').textContent=s.connected?'Conectado':s.reconnecting?'Reconectando…':'Desconectado';$('connectionDot').classList.toggle('connected',s.connected);
  $('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda da conta ainda não consultada';
  $('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
  $('start').disabled=busy||s.running||!s.connected||s.unresolved>0;$('connect').disabled=busy||s.running;$('mode').disabled=busy||s.running||s.unresolved>0;$('stop').disabled=busy;

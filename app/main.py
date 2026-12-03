@@ -48,8 +48,6 @@ async def lifespan(app):
     try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError: raise RuntimeError('Use somente um processo/worker por banco.') from None
     journal=Journal(str(DATA/'robot.sqlite3'));vault=Vault(DATA)
-    if not journal.integration('account_demo') and os.getenv('DERIV_APP_ID') and os.getenv('DERIV_TOKEN'):
-        journal.save_integration('account_demo',dict(app_id=os.getenv('DERIV_APP_ID'),account_id=os.getenv('DERIV_ACCOUNT_ID',''),token_encrypted=vault.encrypt(os.getenv('DERIV_TOKEN'))))
     mode=journal.integration('selected_mode','demo')
     if mode not in ('demo','real'): mode='demo'
     broker=make_broker(journal,vault,mode)
@@ -99,7 +97,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'2.0.0'}
+async def health():return {'ok':True,'version':'2.0.1'}
 
 
 @app.get('/login')
@@ -146,7 +144,7 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='2.0.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='2.0.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         strategy='EMA + RSI · experimental, não comprovada',config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -164,8 +162,12 @@ async def accounts():
 async def account_save(mode:Literal['demo','real'],data:AccountInput):
     e=app.state.engine;j=e.journal
     async with e.gate:
-        if e.running or j.unresolved():raise ValueError('Pare o robô e liquide as operações antes de alterar contas.')
         old=j.integration('account_'+mode,{})
+        pending=j.unresolved()
+        # Restore an unconfigured legacy account to inspect its existing orders, without switching it.
+        restoring=bool(pending) and not old and not e.broker.configured and e.broker.mode==mode and all(
+            row['account']==data.account_id and row['mode']==mode for row in pending)
+        if e.running or (pending and not restoring):raise ValueError('Pare o robô e liquide as operações antes de alterar contas.')
         changed=old.get('app_id')!=data.app_id or old.get('account_id')!=data.account_id
         if not data.token and (changed or not old.get('token_encrypted')):raise ValueError('Informe o token ao configurar ou trocar uma conta.')
         value=dict(app_id=data.app_id,account_id=data.account_id,token_encrypted=app.state.vault.encrypt(data.token) if data.token else old['token_encrypted'])

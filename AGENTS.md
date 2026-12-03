@@ -12,6 +12,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 - Limites de risco, valores máximos, amostras/fechamento de velas e confirmação de início real são conferidos no backend.
 - Separar ordens, estatísticas, parâmetros e moeda entre contas. Não somar demo e real.
 - Tokens nunca retornam em GET/HTML/logs. Senhas usam hash com salt; sessões são revogáveis e armazenadas por hash.
+- App ID, ID de conta e PAT da Deriv são cadastrados/alterados exclusivamente pelo dashboard e lidos do banco. O instalador e as ferramentas não devem solicitar ou usar essas credenciais no `.env`.
 - Preservar `data/`, `app.key`, `.env` e banco em migrações/atualizações. Nunca versionar segredos ou backups.
 - Telegram é independente do motor. Falha de mensagem não deve reenviar uma compra.
 - Não chamar uma estratégia de lucrativa/comprovada sem dados verificáveis. Dados sintéticos dos testes não são evidência financeira.

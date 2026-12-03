@@ -66,6 +66,10 @@ O modo selecionado é persistido, mas não o estado de execução. Após reinici
 
 Credenciais e saldos vêm do servidor, nunca de JavaScript confiável por presunção. A URL de OTP só é aceita em `wss://api.derivws.com/trading/v1/options/ws/{modo}`. As estatísticas são filtradas pela conta e pelo modo; análises monetárias também filtram a moeda. O aplicativo não converte moedas. Operações manuais fora do BINA não são importadas para o diário.
 
+O cadastro e a alteração de App ID, ID de conta e PAT da Deriv são feitos em **Contas e segurança**, pelas rotas autenticadas `/api/accounts/{modo}`. O banco é a fonte exclusiva dessas credenciais, inclusive para `tools.py`. `configure.py` gera apenas a configuração de acesso inicial e execução; não solicita dados da corretora. Variáveis antigas da Deriv no ambiente são ignoradas e não sobrescrevem o banco. Para instalações antigas sem conta no banco, o operador cadastra os valores no dashboard; nenhum arquivo antigo é removido automaticamente.
+
+Se uma base antiga contém ordens pendentes mas nenhuma conta configurada no banco, o dashboard permite restaurar somente o cadastro da mesma conta e modo vinculados a todas essas ordens. Isso não troca a conta nem inicia o motor: apenas permite conectar para conferir os contratos. Depois de restaurado o cadastro, o bloqueio normal de alterações enquanto houver pendências continua valendo.
+
 ## Heartbeat e reconexão
 
 Com conexão ativa, saldo/conexão é conferido a cada 30 segundos, inclusive com motor parado. Uma falha pausa entradas, enfileira alertas e agenda reconexão com espera crescente, até 300 segundos. Após recuperar a conexão, consulta ordens conhecidas e permanece parado. A intenção de operar precisa ser dada novamente pelo usuário.

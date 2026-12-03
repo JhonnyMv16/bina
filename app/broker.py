@@ -47,13 +47,13 @@ class Deriv:
     async def open(self):
         await self.close()
         if not self.configured or not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', self.account):
-            raise BrokerError('Configure DERIV_APP_ID, DERIV_TOKEN e DERIV_ACCOUNT_ID na VPS.')
+            raise BrokerError('Abra Contas e segurança no dashboard e cadastre o App ID da Deriv, o ID da conta e o token PAT para a conta selecionada.')
         try:
             async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
                 r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp',
                     headers={'Authorization': 'Bearer '+self.token, 'Deriv-App-ID': self.app_id})
                 if r.status_code != 200:
-                    raise BrokerError(f'Autenticação Deriv recusada (HTTP {r.status_code}). Confira App ID novo, token e conta demo.')
+                    raise BrokerError(f'Autenticação Deriv recusada (HTTP {r.status_code}). Confira no dashboard o App ID, o token e a conta selecionada.')
                 url = account_url(r.json()['data']['url'],self.mode)
             self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, max_size=2**22)
             self.authenticated_demo = self.mode=='demo'

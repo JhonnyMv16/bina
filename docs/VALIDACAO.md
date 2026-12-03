@@ -1,10 +1,10 @@
-# Validação da versão 2.0.0
+# Validação da versão 2.0.1
 
 Data: 03/12/2026.
 
 ## Verificado neste ambiente
 
-- 35 testes Python (`unittest`) passaram.
+- 40 testes Python (`unittest`) passaram.
 - Sintaxe de `app/static/app.js` e `login.js` validada com `node --check`.
 - Scripts de instalação/inicialização validados com `bash -n`.
 - Código Python compilado sem erros de sintaxe.
@@ -13,6 +13,10 @@ Data: 03/12/2026.
 - Banco antigo recebe colunas novas sem apagar histórico; dados privados não são incluídos no Git.
 
 Os testes abrangem respostas de compra perdidas, persistência de pendência, duplicação de intenção, limite de perdas, horário da Bahia, filtros externos, pausa durante proposta, recusa explícita e exclusão de dados futuros na avaliação. Também verificam senha com salt, sessões por hash/revogação, rate limit, modo da URL oficial, separação monetária e fila Telegram.
+
+## Ajuste de configuração pelo dashboard
+
+App ID, token e ID da conta são cadastrados exclusivamente no painel e persistidos no banco. Foram adicionados testes de instalação sem perguntas de corretora, preservação do `.env` existente, ausência de fallback para credenciais de ambiente, edição/reinício das contas demo e real e restauração segura do cadastro de conta antiga com pendências. Nenhuma integração externa foi acionada por esses testes.
 
 ## O que esses testes não comprovam
 

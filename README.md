@@ -50,6 +50,8 @@ docker compose up -d --build
 
 O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Contas e segurança**, ou use a recuperação local. Não existe senha fixa distribuída no código.
 
+O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cadastrados e alterados em **Dashboard → Contas e segurança**, separadamente para demo e real. O robô e as ferramentas utilizam as credenciais do banco; essas informações não devem ser configuradas no `.env`.
+
 `COOKIE_SECURE=true` é o padrão: o login deve ser acessado por HTTPS. Para desenvolvimento local isolado, pode usar `COOKIE_SECURE=false`; não use essa opção em um site público.
 
 ## Primeira configuração
@@ -61,6 +63,8 @@ O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` 
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
 A conta real é configurada separadamente. O endereço retornado pela Deriv deve corresponder exatamente ao modo selecionado. Trocar conta exige motor parado e ausência de ordens pendentes. Selecionar ou conectar uma conta real não inicia compras; iniciar o motor real exige confirmação explícita no painel.
+
+As configurações já salvas no banco são preservadas ao atualizar. Em uma instalação antiga que tenha dados da Deriv apenas no `.env`, copie-os para **Contas e segurança** pelo painel. O atualizador não apaga nem reescreve seu `.env`; os campos antigos da Deriv deixam de ser utilizados.
 
 A disponibilidade de produtos, ativos, moeda, valores e vencimentos depende da conta e região. A API pode recusar operações que não sejam permitidas. Consulte os [termos da Deriv](https://deriv.com/terms-and-conditions) e o [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com).
 

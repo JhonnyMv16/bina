@@ -57,8 +57,8 @@ async def main():
         return
     j=Journal(str(data_dir/'robot.sqlite3'));vault=Vault(data_dir)
     c=j.integration('account_'+args.mode,{})
-    b=Deriv(c.get('app_id') or os.getenv('DERIV_APP_ID',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else os.getenv('DERIV_TOKEN',''),c.get('account_id') or os.getenv('DERIV_ACCOUNT_ID',''),args.mode)
-    if not b.app_id or not b.token:raise SystemExit('Configure App ID e token no painel ou no .env inicial.')
+    b=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),args.mode)
+    if not b.app_id or not b.token:raise SystemExit('Cadastre App ID, ID da conta e token em Contas e segurança no dashboard.')
     if args.command=='accounts':
         async with httpx.AsyncClient(timeout=15,follow_redirects=False) as client:
             r=await client.get(REST+'/trading/v1/options/accounts',headers={'Authorization':'Bearer '+b.token,'Deriv-App-ID':b.app_id})

@@ -20,7 +20,7 @@ bash deploy/prepare-aapanel.sh python3.12
 
 Se o aaPanel usa outro caminho de Python, substitua `python3.12` por esse caminho. O script cria `.venv`, instala dependências e executa `configure.py` caso `.env` não exista. Ele não sobrescreve configurações existentes.
 
-3. Guarde a senha inicial gerada. Pode deixar dados Deriv vazios e cadastrar pelo painel depois.
+3. Guarde a senha inicial gerada. O instalador prepara somente o acesso ao painel; os dados da Deriv são cadastrados depois em **Contas e segurança** no dashboard.
 4. Cadastre um processo Supervisor:
 
 | Campo | Valor de exemplo |
@@ -65,13 +65,15 @@ docker compose logs --tail=100 robot
 
 Em `developers.deriv.com`, registre App ID da API nova e PAT com escopo `trade`. Cadastre separadamente IDs de Options demo e real no painel. Não são obrigatórios Client Secret, senha da Deriv ou permissão de saque.
 
+App ID, ID de conta e token são configuráveis pelo dashboard e ficam no banco. Não preencha essas informações no `.env`. As ferramentas de terminal também leem as contas cadastradas no painel. Configurações já salvas são preservadas; se uma versão antiga tinha as informações somente no `.env`, cadastre-as no dashboard antes de conectar. O arquivo antigo não é apagado nem sobrescrito.
+
 Se precisar listar IDs com as credenciais já cadastradas:
 
 ```bash
 docker compose exec robot python tools.py --mode demo accounts
 ```
 
-Na instalação Python, utilize a ferramenta carregando o ambiente no terminal privado, sem expor seu conteúdo:
+Na instalação Python, carregue somente o ambiente de execução da instalação (por exemplo, `DATA_DIR` se foi personalizado). As credenciais Deriv continuam sendo lidas do banco:
 
 ```bash
 cd /www/wwwroot/bina
