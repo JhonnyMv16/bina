@@ -1,0 +1,173 @@
+"""Versioned declarative strategies. JSON is interpreted, never executed as Python/JS."""
+from __future__ import annotations
+import hashlib
+import json
+import math
+import re
+import time
+from .core import ema
+
+BUILTIN='builtin:ema-rsi'
+MAX_BYTES=48_000
+PRICES={'open','high','low','close'}
+OPS={'gt','gte','lt','lte','eq','crosses_above','crosses_below'}
+
+
+def fail(message):raise ValueError('Script de estratégia inválido: '+message)
+
+
+def exact(value,keys):
+    if not isinstance(value,dict) or set(value)!=set(keys):fail('campos inesperados ou ausentes.')
+
+
+def integer(value,low,high):
+    if type(value) is not int or not low<=value<=high:fail(f'use inteiro entre {low} e {high}.')
+
+
+def no_duplicates(pairs):
+    out={}
+    for key,value in pairs:
+        if key in out:fail('chaves JSON duplicadas.')
+        out[key]=value
+    return out
+
+
+class Strategy:
+    def __init__(self,source):
+        exact(source,{'schema_version','name','version','description','timeframe_seconds','min_candles','indicators','entry'})
+        integer(source['schema_version'],1,1);integer(source['timeframe_seconds'],60,60)
+        integer(source['min_candles'],20,480)
+        for key,minimum,maximum in [('name',3,80),('description',0,600),('version',1,32)]:
+            value=source[key]
+            if not isinstance(value,str) or (len(value.strip())<minimum or len(value)>maximum) or any(ord(c)<32 for c in value):fail(f'{key} inválido.')
+        if not re.fullmatch(r'[A-Za-z0-9._-]+',source['version']):fail('versão inválida.')
+        indicators=source['indicators']
+        if not isinstance(indicators,dict) or len(indicators)>12:fail('use até 12 indicadores.')
+        periods=[1]
+        for name,indicator in indicators.items():
+            if not re.fullmatch(r'[a-z][a-z0-9_]{0,31}',name) or name in PRICES:fail('nome de indicador inválido ou reservado.')
+            exact(indicator,{'type','period','source'})
+            if indicator['type'] not in ('ema','sma','rsi') or indicator['source'] not in PRICES:fail('indicador ou série não suportado.')
+            integer(indicator['period'],2,150);periods.append(indicator['period'])
+        self.required=max(source['min_candles'],max(periods)*3+12)
+        exact(source['entry'],{'call','put'})
+        self.nodes=0;self.names=PRICES|set(indicators)
+        for rule in source['entry'].values():self.validate_rule(rule,0)
+        self.source=json.loads(json.dumps(source,allow_nan=False))
+        self.text=json.dumps(self.source,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        if len(self.text.encode())>MAX_BYTES:fail('arquivo excede 48 KB.')
+        self.sha=hashlib.sha256(self.text.encode()).hexdigest()
+
+    @classmethod
+    def parse(cls,raw):
+        if len(raw)>MAX_BYTES:fail('arquivo excede 48 KB.')
+        try:
+            source=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=no_duplicates)
+            return cls(source)
+        except (UnicodeError,RecursionError,TypeError,KeyError,json.JSONDecodeError):
+            fail('envie JSON UTF-8 no formato do arquivo base.')
+
+    def operand(self,value):
+        if not isinstance(value,dict):fail('operando deve ser um objeto.')
+        if set(value)=={'value'}:
+            n=value['value']
+            if type(n) not in (int,float) or abs(n)>1e9 or not math.isfinite(n):fail('constante numérica inválida.')
+        else:
+            exact(value,{'series','offset'})
+            if not isinstance(value['series'],str) or value['series'] not in self.names:fail('série desconhecida.')
+            integer(value['offset'],0,10)
+
+    def validate_rule(self,rule,depth):
+        self.nodes+=1
+        if depth>6 or self.nodes>80:fail('limite de profundidade/quantidade de regras excedido.')
+        if isinstance(rule,dict) and (set(rule)=={'all'} or set(rule)=={'any'}):
+            children=next(iter(rule.values()))
+            if not isinstance(children,list) or not 1<=len(children)<=12:fail('grupo deve ter de 1 a 12 regras.')
+            for child in children:self.validate_rule(child,depth+1)
+        else:
+            exact(rule,{'left','op','right'})
+            if not isinstance(rule['op'],str) or rule['op'] not in OPS:fail('comparação não suportada.')
+            self.operand(rule['left']);self.operand(rule['right'])
+
+    def signal(self,candles,settings=None):
+        if len(candles)<self.required:return None
+        rows=candles[-self.required:]
+        series={name:[getattr(c,name) for c in rows] for name in PRICES}
+        for name,spec in self.source['indicators'].items():
+            values=series[spec['source']];period=spec['period'];kind=spec['type']
+            if kind=='ema':out=ema(values,period)
+            else:
+                total=[0.0];gains=[0.0];losses=[0.0]
+                for i,v in enumerate(values):
+                    total.append(total[-1]+v)
+                    if i:
+                        move=v-values[i-1];gains.append(gains[-1]+max(move,0));losses.append(losses[-1]+max(-move,0))
+                out=[]
+                for i in range(len(values)):
+                    if kind=='sma':out.append((total[i+1]-total[max(0,i-period+1)])/min(period,i+1))
+                    elif i<period:out.append(None)
+                    else:
+                        gain=gains[i]-gains[i-period];loss=losses[i]-losses[i-period]
+                        out.append(50 if gain==loss==0 else 100 if loss==0 else 100-100/(1+gain/loss))
+            series[name]=out
+        def value(operand,previous=0):
+            return operand['value'] if 'value' in operand else series[operand['series']][-1-operand['offset']-previous]
+        def matches(rule):
+            if 'all' in rule:return all(matches(r) for r in rule['all'])
+            if 'any' in rule:return any(matches(r) for r in rule['any'])
+            a,b=value(rule['left']),value(rule['right']);op=rule['op']
+            if a is None or b is None:return False
+            if op=='crosses_above':return value(rule['left'],1)<=value(rule['right'],1) and a>b
+            if op=='crosses_below':return value(rule['left'],1)>=value(rule['right'],1) and a<b
+            return {'gt':lambda:a>b,'gte':lambda:a>=b,'lt':lambda:a<b,'lte':lambda:a<=b,'eq':lambda:a==b}[op]()
+        call,put=(matches(self.source['entry'][key]) for key in ('call','put'))
+        return ('CALL' if call else 'PUT') if call!=put else None
+
+
+class StrategyStore:
+    def __init__(self,journal):
+        self.journal=journal;self.db=journal.db
+        self.db.execute('CREATE TABLE IF NOT EXISTS strategies(id TEXT PRIMARY KEY,source TEXT NOT NULL,sha256 TEXT NOT NULL UNIQUE,created REAL NOT NULL)')
+        self.db.commit()
+
+    def selected(self,mode=None):
+        return self.journal.integration('strategy_'+(mode or self.journal.mode),BUILTIN)
+
+    def get(self,identifier):
+        if identifier==BUILTIN:return None
+        row=self.db.execute('SELECT source,sha256 FROM strategies WHERE id=?',(identifier,)).fetchone()
+        if not row:raise ValueError('Estratégia não encontrada. Selecione uma estratégia válida.')
+        strategy=Strategy.parse(row['source'].encode())
+        if strategy.sha!=row['sha256']:raise ValueError('Integridade do script inválida. Operação bloqueada.')
+        return strategy
+
+    def metadata(self,identifier,config):
+        strategy=self.get(identifier)
+        if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,description='EMA configurável e RSI simples de 14 períodos. Experimental.')
+        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,required_candles=strategy.required,description=strategy.source['description'])
+
+    def list(self):
+        config=self.journal.config()
+        return [self.metadata(BUILTIN,config)]+[{**self.metadata(row['id'],config),'created':row['created']} for row in self.db.execute('SELECT id,created FROM strategies ORDER BY created DESC')]
+
+    def add(self,raw):
+        strategy=Strategy.parse(raw)
+        if self.db.execute('SELECT 1 FROM strategies WHERE sha256=?',(strategy.sha,)).fetchone():raise ValueError('Esse script já foi cadastrado.')
+        for row in self.db.execute('SELECT source FROM strategies'):
+            existing=json.loads(row['source'])
+            if existing['name'].casefold()==strategy.source['name'].casefold() and existing['version']==strategy.source['version']:
+                raise ValueError('Esse nome e versão já existem. Incremente a versão ao alterar regras.')
+        if self.db.execute('SELECT COUNT(*) FROM strategies').fetchone()[0]>=100:raise ValueError('Limite de 100 scripts. Remova uma versão sem uso antes de cadastrar outra.')
+        identifier='script:'+strategy.sha[:24]
+        self.db.execute('INSERT INTO strategies VALUES(?,?,?,?)',(identifier,strategy.text,strategy.sha,time.time()));self.db.commit()
+        return self.metadata(identifier,self.journal.config())
+
+    def select(self,identifier,mode):
+        self.get(identifier)
+        self.journal.save_integration('strategy_'+mode,identifier)
+
+    def remove(self,identifier):
+        if identifier==BUILTIN:raise ValueError('A estratégia integrada não pode ser removida.')
+        self.get(identifier)
+        if identifier in (self.selected('demo'),self.selected('real')):raise ValueError('Escolha outra estratégia em demo e real antes de remover esta versão.')
+        self.db.execute('DELETE FROM strategies WHERE id=?',(identifier,));self.db.commit()

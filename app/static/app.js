@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const pathname=window.location.pathname;
-let loaded=false,busy=false,refreshing=false,state=null,profile=null;
+let loaded=false,busy=false,refreshing=false,state=null,profile=null,strategyCatalog=null;
 const form=$('settings');
 const money=n=>n==null?'—':Number(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const date=n=>new Date(n*1000).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
@@ -24,7 +24,7 @@ function line(id,values){
 }
 function report(r){
  const box=$('report');if(!box)return;box.replaceChildren();if(!r){box.textContent='Nenhum teste realizado. Não há resultado de rentabilidade para apresentar.';return}
- const intro=document.createElement('p');intro.textContent='Avaliação simplificada · rentabilidade não comprovada';box.append(intro);
+ const intro=document.createElement('p');intro.textContent=(r.strategy_info?r.strategy_info.name+' · v'+r.strategy_info.version+' · ':'')+'Avaliação simplificada · rentabilidade não comprovada';box.append(intro);
  const grid=document.createElement('div');grid.className='report-grid';
  for(const[label,value]of [['Operações',r.trades],['Acertos',r.win_rate+'%'],['Equilíbrio',r.break_even+'%'],['Resultado',money(r.pnl)],['Queda máxima',money(r.max_drawdown)]]){const d=document.createElement('div');d.textContent=label;const strong=document.createElement('strong');strong.textContent=value;d.append(strong);grid.append(d)}
  box.append(grid);const note=document.createElement('p');note.textContent=r.model+' '+r.confidence_note;box.append(note);
@@ -49,25 +49,27 @@ function renderStatus(s){
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
  $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
  $('mode').disabled=busy||s.running||s.unresolved>0;
+ if($('selectedStrategy'))$('selectedStrategy').textContent='Estratégia: '+s.strategy_info.name+' · v'+s.strategy_info.version;
+ if($('strategiesPage')){for(const button of document.querySelectorAll('#strategiesPage button'))button.disabled=s.running||s.evaluating||s.unresolved>0||button.dataset.inUse==='true';}
  if($('state')){
   $('state').textContent=s.running?'Analisando o mercado':s.connected?'Robô parado':'Conecte sua conta '+s.mode;
   $('reason').textContent=s.reason;$('setupHint').hidden=s.configured||profile?.role!=='admin';$('connection').textContent=s.connected?'Conectado':s.reconnecting?'Reconectando…':'Desconectado';$('connectionDot').classList.toggle('connected',s.connected);
   $('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda da conta ainda não consultada';
   $('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
-  $('start').disabled=busy||s.running||!s.connected||s.unresolved>0;$('connect').disabled=busy||s.running;$('stop').disabled=busy;
+  $('start').disabled=busy||s.running||s.evaluating||!s.connected||s.unresolved>0;$('connect').disabled=busy||s.running;$('stop').disabled=busy;
   $('start').textContent=s.mode==='real'?'Iniciar robô REAL':'Iniciar robô demo';
   $('lossProgress').value=Math.min(100,100*s.metrics.gross_loss/s.config.daily_loss_limit);$('riskText').textContent=`${money(s.metrics.gross_loss)} de ${money(s.config.daily_loss_limit)} ${s.currency||''} em perdas brutas hoje`;
   $('todayTrades').textContent=`${s.metrics.trades} de ${s.config.max_trades} entradas hoje · ${s.metrics.consecutive_losses} perdas seguidas · meta ${money(s.config.daily_profit_limit)}`;
  }
  if($('chart')){
   $('chartTitle').textContent=s.config.symbol+' · 1 minuto';line('chart',s.candles.map(c=>c.close));$('chartEmpty').hidden=!!s.candles.length;
-  $('signalText').textContent=s.signal?`Última análise: ${date(s.signal.candle+60)} · ${s.signal.direction==='CALL'?'sinal de alta':s.signal.direction==='PUT'?'sinal de baixa':'sem entrada'} · EMA + RSI experimental.`:'Estratégia EMA + RSI · experimental, sem rentabilidade comprovada.';
+  $('signalText').textContent=s.signal?`Última análise: ${date(s.signal.candle+60)} · ${s.signal.direction==='CALL'?'sinal de alta':s.signal.direction==='PUT'?'sinal de baixa':'sem entrada'} · ${s.signal.strategy_name||s.strategy_info.name} experimental.`:s.strategy_info.name+' · experimental, sem rentabilidade comprovada.';
   $('calendar').textContent=!s.config.news_filter?'Filtro desativado.':s.calendar.error||(!s.calendar.configured?'Fonte não configurada.':`${s.calendar.events} eventos · atualizado ${s.calendar.updated_at?date(s.calendar.updated_at):'—'}`);
  }
  if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}loaded=true}
  if($('trades')){
   const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};
-  $('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length;
+  $('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length;
  }
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
  report(s.report);
@@ -106,6 +108,7 @@ async function initialize(){
   if(pathname==='/settings'&&isAdmin)await loadAccounts();
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
   if(pathname==='/users'&&isAdmin)await loadUsers();
+  if(pathname==='/strategies'&&isAdmin)await loadStrategies();
   await refresh();setInterval(refresh,5000);
  }catch(err){toast(err.message)}
 }
@@ -143,3 +146,47 @@ $('cancelResetUser')?.addEventListener('click',()=>{$('resetUserForm').reset();$
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('sidebar').classList.remove('open');$('menu').setAttribute('aria-expanded','false')}});
 document.addEventListener('click',e=>{if(!$('sidebar').contains(e.target)&&!$('menu').contains(e.target)){$('sidebar').classList.remove('open');$('menu').setAttribute('aria-expanded','false')}});
 $('closeMenu').addEventListener('click',()=>{$('sidebar').classList.remove('open');$('menu').setAttribute('aria-expanded','false');$('menu').focus()});
+
+async function loadStrategies(){
+ strategyCatalog=await api('strategies');
+ const choice=$('strategyChoice');choice.replaceChildren();
+ for(const item of strategyCatalog.items)choice.append(new Option(item.name+' · v'+item.version,item.id));
+ fillStrategySelection();$('strategyRows').replaceChildren();$('strategyCount').textContent=strategyCatalog.items.length+' estratégias';
+ for(const item of strategyCatalog.items){
+  const tr=document.createElement('tr'),name=document.createElement('td'),title=document.createElement('strong'),description=document.createElement('p');title.textContent=item.name;description.textContent=item.description;description.className='subtle';name.append(title,description);tr.append(name);cell(tr,item.version);cell(tr,item.required_candles+' velas');
+  const modes=Object.entries(strategyCatalog.selected).filter(([,id])=>id===item.id).map(([mode])=>mode==='real'?'Real':'Demo');cell(tr,modes.join(' / ')||'Não selecionada');
+  const td=document.createElement('td');
+  if(item.builtin)td.textContent='Integrada ao sistema';
+  else{
+   const download=document.createElement('a');download.className='text-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar JSON';
+   const remove=document.createElement('button');remove.type='button';remove.className='secondary compact';remove.textContent='Remover';remove.disabled=!!modes.length;remove.dataset.inUse=String(!!modes.length);
+   remove.addEventListener('click',async()=>{if(!window.confirm('Remover a versão '+item.name+'? Ordens e relatórios serão preservados.'))return;remove.disabled=true;try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadStrategies();toast('Versão removida.')}catch(err){toast(err.message)}finally{await refresh()}});
+   td.append(download,remove);
+  }
+  tr.append(td);$('strategyRows').append(tr);
+ }
+}
+function fillStrategySelection(){
+ if(!strategyCatalog)return;
+ const mode=$('strategyMode').value,id=strategyCatalog.selected[mode];$('strategyChoice').value=id;
+ $('strategySelectionNote').textContent=(mode==='real'?'Conta real':'Demonstração')+': '+(strategyCatalog.items.find(item=>item.id===id)?.name||'Seleção inválida')+'. Alterar a seleção não inicia o robô.';
+}
+$('strategyMode')?.addEventListener('change',fillStrategySelection);
+$('strategySelection')?.addEventListener('submit',async e=>{
+ e.preventDefault();const data=Object.fromEntries(new FormData(e.target));
+ if(data.mode==='real'&&!window.confirm('Alterar a estratégia da conta REAL? As regras ainda precisam ser validadas em demo. O robô permanecerá parado.'))return;
+ const button=e.target.querySelector('button');button.disabled=true;
+ try{await api('strategies/selection/'+data.mode,'PUT',{strategy_id:data.strategy_id});await loadStrategies();toast('Estratégia selecionada. O robô permanece parado.')}catch(err){toast(err.message)}finally{await refresh()}
+});
+async function sendStrategy(validate){
+ const form=$('strategyUpload');if(!form.reportValidity())return;
+ const file=form.elements.file.files[0];if(file.size>48000){toast('O script deve ter até 48 KB.');return}
+ const buttons=form.querySelectorAll('button');for(const button of buttons)button.disabled=true;
+ try{
+  const result=await api(validate?'strategies/validate':'strategies','POST',new FormData(form));
+  $('strategyValidation').textContent=(validate?'Arquivo válido: ':'Cadastrada: ')+result.name+' · v'+result.version+' · '+result.required_candles+' velas de histórico. Isso não comprova rentabilidade.';
+  if(!validate){form.reset();await loadStrategies();toast('Script cadastrado. Escolha o modo e selecione para usar.')}
+ }catch(err){$('strategyValidation').textContent=err.message;toast(err.message)}finally{for(const button of buttons)button.disabled=false;await refresh()}
+}
+$('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});
+$('validateStrategy')?.addEventListener('click',()=>sendStrategy(true));

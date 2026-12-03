@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "name": "EMA 9/21 com RSI 14 — exemplo",
+  "version": "1.0.0",
+  "description": "Modelo experimental de cruzamento. Não representa rentabilidade comprovada. Ajuste e avalie em demo.",
+  "timeframe_seconds": 60,
+  "min_candles": 100,
+  "indicators": {
+    "ema_rapida": {
+      "type": "ema",
+      "period": 9,
+      "source": "close"
+    },
+    "ema_lenta": {
+      "type": "ema",
+      "period": 21,
+      "source": "close"
+    },
+    "rsi_14": {
+      "type": "rsi",
+      "period": 14,
+      "source": "close"
+    }
+  },
+  "entry": {
+    "call": {
+      "all": [
+        {
+          "left": {
+            "series": "ema_rapida",
+            "offset": 0
+          },
+          "op": "crosses_above",
+          "right": {
+            "series": "ema_lenta",
+            "offset": 0
+          }
+        },
+        {
+          "left": {
+            "series": "rsi_14",
+            "offset": 0
+          },
+          "op": "gt",
+          "right": {
+            "value": 50
+          }
+        },
+        {
+          "left": {
+            "series": "rsi_14",
+            "offset": 0
+          },
+          "op": "lt",
+          "right": {
+            "value": 70
+          }
+        }
+      ]
+    },
+    "put": {
+      "all": [
+        {
+          "left": {
+            "series": "ema_rapida",
+            "offset": 0
+          },
+          "op": "crosses_below",
+          "right": {
+            "series": "ema_lenta",
+            "offset": 0
+          }
+        },
+        {
+          "left": {
+            "series": "rsi_14",
+            "offset": 0
+          },
+          "op": "gt",
+          "right": {
+            "value": 30
+          }
+        },
+        {
+          "left": {
+            "series": "rsi_14",
+            "offset": 0
+          },
+          "op": "lt",
+          "right": {
+            "value": 50
+          }
+        }
+      ]
+    }
+  }
+}

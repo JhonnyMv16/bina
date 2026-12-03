@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Painel de uma instalação em VPS, com administradores e operadores e um motor ativo por banco. Todos os usuários compartilham o robô, contas Deriv, configurações e histórico da instalação; não há isolamento por cliente/tenant. Negocia contratos Deriv CALL/PUT por regra EMA/RSI, com credenciais demo e real separadas. Não é carteira de terceiros, serviço de saques ou estratégia com rentabilidade demonstrada.
+Painel de uma instalação em VPS, com administradores e operadores e um motor ativo por banco. Todos os usuários compartilham o robô, contas Deriv, configurações e histórico da instalação; não há isolamento por cliente/tenant. Negocia contratos Deriv CALL/PUT pela regra integrada EMA/RSI ou por script JSON declarativo, com credenciais demo e real separadas. Não é carteira de terceiros, serviço de saques ou estratégia com rentabilidade demonstrada.
 
 ## Componentes
 
@@ -10,6 +10,8 @@ Painel de uma instalação em VPS, com administradores e operadores e um motor a
 |---|---|
 | `app/main.py` | Ciclo de vida, autenticação das rotas, contas, seleção de modo, API e arquivos da UI |
 | `app/auth.py` | Usuários SQLite, scrypt, sessões por hash, expiração, revogação e rate limit |
+| `app/strategies.py` | Validação, interpretação de regras, biblioteca imutável e seleção por modo |
+| `app/strategy_examples/` | JSON base e contrato do formato para IAs/desenvolvedores |
 | `app/core.py` | Configuração validada, indicadores, diário durável, métricas e backtest aproximado |
 | `app/broker.py` | REST de OTP, validação do modo/endereço e RPC WebSocket da API nova Deriv |
 | `app/engine.py` | Estratégia em velas fechadas, controles, compra, liquidação, heartbeat e reconexão |
@@ -24,7 +26,7 @@ Painel de uma instalação em VPS, com administradores e operadores e um motor a
 1. O operador entra, escolhe demo/real, conecta e inicia. Iniciar real exige `confirm_real=true` no backend.
 2. O motor confere contratos conhecidos ainda abertos; se houver pendência incerta, não compra.
 3. Valida limites do dia, janela de horários, intervalo mínimo, calendário (se ativo), relógio e histórico.
-4. Considera apenas velas encerradas. Um novo cruzamento EMA/RSI pode gerar CALL/PUT.
+4. Considera apenas velas encerradas. A estratégia selecionada por modo pode gerar CALL/PUT; regras conflitantes não geram entrada.
 5. Obtém saldo e proposta; confere pagamento mínimo e preço máximo autorizado. Descarta sinal atrasado.
 6. Insere ordem `pending`, com restrição de unicidade conta/símbolo/vela, e faz commit durável.
 7. Envia a compra uma única vez. Resposta válida gera `open` com ID; rejeição explícita gera `rejected`; resposta perdida/inválida gera `uncertain` e pausa o motor.
@@ -44,7 +46,8 @@ SQLite com WAL e `synchronous=FULL`. Todas as consultas de estado do servidor us
 | `login_attempts` | Falhas recentes por IP, janela de 15 minutos |
 | `config` | Parâmetros independentes: ID 1 demo, ID 2 real |
 | `integrations` | Contas, modo selecionado e preferências; tokens criptografados |
-| `orders` | Intenção e ciclo da compra, conta, tipo, moeda e resultado |
+| `orders` | Intenção e ciclo da compra, conta, tipo, moeda, resultado e ID/nome/versão/SHA-256 da estratégia |
+| `strategies` | JSON normalizado, hash e data de versões imutáveis |
 | `logs` | Últimos eventos administrativos/operacionais |
 | `reports` | Avaliações históricas aproximadas |
 | `notifications` | Outbox Telegram, tentativas e resultado de entrega |
@@ -55,7 +58,7 @@ A migração adiciona `mode` e `currency` à tabela antiga. Ordens antigas são 
 
 ## Páginas e navegação
 
-Cada área tem URL própria, renderizada no servidor com `app/templates/layout.html` e apenas o fragmento solicitado em `app/templates/pages/`. `/` contém resumo e controles; `/market`, mercado/calendário; `/strategy`, parâmetros; `/analytics`, horários; `/backtest`, avaliação; `/history`, ordens/exportação; `/activity`, diário; `/settings`, contas; `/telegram`, alertas; `/users`, administração de acessos; `/profile`, senha pessoal. Não há seções ocultas de outras páginas no documento, nem navegação de menu por âncoras. Login é obrigatório em todas. Contas, Telegram e usuários exigem administrador; operadores são redirecionados para `/profile`. O JavaScript registra controles apenas quando os elementos estão presentes e só consulta a análise por período nas páginas que a utilizam.
+Cada área tem URL própria, renderizada no servidor com `app/templates/layout.html` e apenas o fragmento solicitado em `app/templates/pages/`. `/` contém resumo e controles; `/market`, mercado/calendário; `/strategy`, parâmetros; `/strategies`, biblioteca de scripts (admin); `/analytics`, horários; `/backtest`, avaliação; `/history`, ordens/exportação; `/activity`, diário; `/settings`, contas; `/telegram`, alertas; `/users`, administração de acessos; `/profile`, senha pessoal. Não há seções ocultas de outras páginas no documento, nem navegação de menu por âncoras. Login é obrigatório em todas. Contas, Telegram e usuários exigem administrador; operadores são redirecionados para `/profile`. O JavaScript registra controles apenas quando os elementos estão presentes e só consulta a análise por período nas páginas que a utilizam.
 
 ## Autenticação
 
@@ -94,6 +97,18 @@ Bot token criptografado no banco. GET retorna apenas presença do token, prefer�
 `emit` grava na outbox sem chamar rede. Um worker independente envia pelo `sendMessage` oficial, em texto simples, com timeout e até cinco tentativas. Destino alterado, token alterado ou desativação cancela itens antigos em fila. Há deduplicação local de eventos repetidos por 60 segundos. A rede não garante entrega única: resposta perdida pode duplicar aviso.
 
 Sem internet ou energia a própria VPS não consegue emitir um alerta imediato. Fila e tentativas não substituem monitor externo da máquina. A UI mostra falhas e tentativas esgotadas.
+
+## Biblioteca de estratégias
+
+O contrato está em `app/strategy_examples/FORMATO_ESTRATEGIA.md` e o arquivo base em `app/strategy_examples/estrategia_base.json`. `Strategy` valida uma gramática JSON limitada, sem `eval`, `exec`, imports ou acesso ao sistema. Regras comparam OHLC e até 12 indicadores EMA/SMA/RSI simples; offsets só olham para trás. Janela máxima de 480 velas, até 80 nós e profundidade 6, arquivo até 48.000 bytes, catálogo até 100 scripts. CALL e PUT simultâneos resultam em nenhum sinal.
+
+`StrategyStore` usa a conexão SQLite do journal no mesmo event loop. O upload ignora nomes como caminho e persiste somente o conteúdo normalizado. Identificador é derivado de SHA-256; carregamento confere integridade. Mesmo nome/versão não aceita conteúdo diferente. Não há edição de uma versão: importe outra. As chaves `strategy_demo` e `strategy_real` em `integrations` guardam IDs independentes; ausência usa `builtin:ema-rsi`, mas um ID salvo inválido não recebe fallback silencioso. A migração preserva ordens e atribui à estratégia integrada os registros legados.
+
+Cadastro, seleção e remoção são administrativos, sob `engine.gate`, com motor parado, nenhuma pendência em todo o banco e nenhuma avaliação. A integrada e versões selecionadas em qualquer modo não podem ser removidas. Remoção preserva os snapshots gravados em ordens e relatórios. Operadores consultam a estratégia atual pelo status, mas não gerenciam scripts.
+
+O motor aplica os mesmos controles de dados, risco, calendário, preço e compra antes/depois do sinal. `Journal.reserve` grava os metadados da versão antes de enviar buy. O backtest recebe um objeto validado e parâmetros capturados antes de ir para thread, sem conexão SQLite. A janela do script por decisão é idêntica à do motor e recebe somente o passado. `engine.evaluating` bloqueia início e mudanças de estratégia até o cálculo terminar; é limpo mesmo em erro. O relatório registra a versão/hash/modo/conta capturados. A seleção não muda automaticamente após um teste.
+
+APIs: `GET/POST /api/strategies`, `POST /api/strategies/validate`, `GET /api/strategies/template`, `GET /api/strategies/guide`, `PUT /api/strategies/selection/{demo|real}`, `GET /api/strategies/{id}/source`, `DELETE /api/strategies/{id}`. Todas exigem admin; operações mutáveis também exigem o cabeçalho de proteção. Campos de API não aceitam caminhos de arquivo no servidor.
 
 ## Estatísticas e avaliação
 

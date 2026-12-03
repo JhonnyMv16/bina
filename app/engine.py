@@ -10,6 +10,7 @@ from .broker import BrokerError
 from .core import Journal, Settings, signal
 from datetime import datetime
 from .core import TZ
+from .strategies import StrategyStore
 
 
 class Event(BaseModel):
@@ -76,6 +77,8 @@ class Calendar:
 class Engine:
     def __init__(self, journal: Journal, broker, calendar=None, notifier=None):
         self.journal, self.broker = journal, broker
+        self.strategies=StrategyStore(journal)
+        self.evaluating=False
         self.calendar = calendar or Calendar()
         self.running = False
         self.reason = 'Parado. Conecte a conta de demonstração para começar.'
@@ -107,6 +110,8 @@ class Engine:
 
     async def start(self,confirm_real=False):
         async with self.gate:
+            if self.evaluating:raise ValueError('Aguarde a avaliação histórica terminar antes de iniciar.')
+            self.strategies.get(self.strategies.selected())
             if not self.connected:
                 raise ValueError('Conecte a conta selecionada primeiro.')
             if getattr(self.broker,'mode','demo')=='real' and not confirm_real:
@@ -119,7 +124,7 @@ class Engine:
                 raise ValueError(reason)
             self.running = True
             self.reason = 'Aguardando fechamento de vela e sinal da estratégia experimental.'
-            self.journal.log(f'Robô iniciado em {getattr(self.broker,"mode","demo")}. Estratégia experimental; sem martingale.')
+            self.journal.log(f'Robô iniciado em {getattr(self.broker,"mode","demo")}. Estratégia {self.strategies.metadata(self.strategies.selected(),config)["name"]}; experimental, sem martingale.')
             self.notify('connection','Robô iniciado. Estratégia experimental; valor fixo, sem martingale.')
 
     async def stop(self):
@@ -192,10 +197,18 @@ class Engine:
             raw = await self.broker.candles(config.symbol)
             rows = sorted((c for c in raw if c.epoch+60 <= server_time), key=lambda c:c.epoch)
             self.candles = [c.model_dump() for c in rows[-100:]]
-            if len(rows) < config.slow*3+2:
+            strategy_id=self.strategies.selected()
+            try:
+                custom=self.strategies.get(strategy_id)
+                strategy_meta=self.strategies.metadata(strategy_id,config)
+            except ValueError:
+                self.halt('Estratégia ausente ou inválida. Corrija a seleção na biblioteca antes de reiniciar.')
+                return
+            required=custom.required if custom else config.slow*3+2
+            if len(rows) < required:
                 self.reason = 'Histórico insuficiente para avaliar a estratégia.'
                 return
-            recent = rows[-(config.slow*3+2):]
+            recent = rows[-required:]
             if any(b.epoch-a.epoch != 60 for a,b in zip(recent,recent[1:])):
                 self.reason = 'Histórico com interrupções. Aguardando sequência contínua de velas.'
                 return
@@ -206,10 +219,10 @@ class Engine:
             if candle == self.last_candle:
                 return
             self.last_candle = candle
-            direction = signal(rows, config)
-            self.last_signal = dict(candle=candle, direction=direction)
+            direction = custom.signal(rows,config) if custom else signal(rows, config)
+            self.last_signal = dict(candle=candle, direction=direction,strategy_id=strategy_id,strategy_name=strategy_meta['name'])
             if not direction:
-                self.reason = 'Sem sinal de cruzamento confirmado. Aguardando.'
+                self.reason = 'Sem sinal da estratégia selecionada. Aguardando.'
                 return
             self.reason = 'Sinal detectado. Conferindo saldo e pagamento na Deriv.'
             await self.broker.balance()
@@ -232,7 +245,7 @@ class Engine:
             if self.journal.risk_reason(config):
                 return
             try:
-                order_id = self.journal.reserve(self.broker.account, config, candle, direction)
+                order_id = self.journal.reserve(self.broker.account, config, candle, direction,strategy=strategy_meta)
             except Exception:
                 self.halt('Entrada já registrada ou falha no diário. Nenhuma compra reenviada.')
                 return
@@ -246,7 +259,7 @@ class Engine:
                 self.journal.update(order_id, status='open', contract_id=contract_id,stake=actual)
                 self.reason = 'Operação aberta. Aguardando liquidação.'
                 self.journal.log(f'Compra {direction}, contrato {contract_id}, valor {actual:.2f} {self.broker.currency}.')
-                self.notify('entries',f'ENTRADA · {config.symbol} · {direction}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {contract_id}',key=f'buy:{order_id}')
+                self.notify('entries',f'ENTRADA · {config.symbol} · {direction}\nEstratégia: {strategy_meta["name"]} · v{strategy_meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {contract_id}',key=f'buy:{order_id}')
             except BrokerError:
                 self.journal.update(order_id, status='rejected')
                 self.halt('Compra rejeitada pela Deriv. Verifique o tipo de contrato e as condições do ativo.')

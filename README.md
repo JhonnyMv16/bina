@@ -6,7 +6,7 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Recursos
 
-Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Estratégia e risco, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
+Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Parâmetros e risco, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
 
 - Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
 - Páginas **Usuários** e **Minha senha**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
@@ -14,6 +14,7 @@ Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Est
 - Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
 - Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
 - Cadastro de credenciais Deriv no painel, tokens criptografados, alternância de conta e confirmação explícita antes de iniciar em real.
+- Biblioteca de scripts JSON: validação, cadastro de versões, download e seleção independente para demo/real.
 - Valor fixo, uma operação por vez, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Limites de perdas brutas, número de entradas, sequência de perdas e meta diária.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
@@ -131,6 +132,18 @@ Senhas exigem pelo menos 16 caracteres. Alterar senha, redefinir acesso ou mudar
 | Melhor horário observado | Maior ROI positivo entre horas com pelo menos 20 liquidações, agrupadas pela hora de entrada na Bahia |
 
 O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não houver amostra mínima positiva, nenhum horário é anunciado como melhor. Os limites do dia usam o fuso `America/Bahia`. Operações de fora deste robô não entram nessas estatísticas; use contas dedicadas. Saldos antigos continuam identificados pelo horário da última consulta quando a conexão cai.
+
+## Adicionar e selecionar estratégias
+
+Abra **Biblioteca de estratégias** como administrador. Baixe o modelo, edite as regras e envie um arquivo `.json`. Use **Validar arquivo**, depois **Cadastrar estratégia** e selecione a versão para **Demonstração** ou **Conta real**. O robô deve estar parado, sem operação pendente/aberta/incerta nem avaliação em andamento. Nada inicia automaticamente.
+
+**Arquivo base:** [`app/strategy_examples/estrategia_base.json`](app/strategy_examples/estrategia_base.json). **Contrato de leitura para desenvolvedores e IAs:** [`FORMATO_ESTRATEGIA.md`](app/strategy_examples/FORMATO_ESTRATEGIA.md). **Leitor/interpretador:** [`app/strategies.py`](app/strategies.py).
+
+Os scripts usam o formato declarativo BINA v1: EMA, SMA, RSI simples, OHLC, comparações, cruzamentos e grupos AND/OR. Python, JavaScript, Pine Script e arquivos de outras plataformas não são executados diretamente. O script só gera CALL/PUT/nenhuma entrada; os limites de risco continuam no servidor.
+
+Arquivos validados ficam no SQLite, com ID e SHA-256, não em pastas arbitrárias da VPS. Cada versão é imutável e a escolha é salva por modo. A estratégia integrada continua selecionada em instalações antigas; cadastrar um script não a substitui. Ordens, CSV e relatórios registram a identificação da estratégia. Remover uma versão sem uso não altera registros anteriores.
+
+A avaliação histórica usa a estratégia selecionada na conta/modo atual. A validação do JSON não comprova rentabilidade. Mantenha o robô parado durante a avaliação; histórico extenso e muitos indicadores podem exigir tempo de processamento.
 
 ## Estratégia e avaliação
 

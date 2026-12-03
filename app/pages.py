@@ -8,7 +8,8 @@ TEMPLATES=Path(__file__).parent/'templates'
 PAGES=(
     ('/','dashboard','Dashboard','Resumo da conta e controle das entradas.',False,'Operação'),
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
-    ('/strategy','strategy','Estratégia e risco','Parâmetros e limites da conta selecionada.',False,'Operação'),
+    ('/strategy','strategy','Parâmetros e risco','Parâmetros e limites da conta selecionada.',False,'Operação'),
+    ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts e escolha qual estratégia usar em cada modo.',True,'Operação'),
     ('/history','history','Histórico de operações','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),

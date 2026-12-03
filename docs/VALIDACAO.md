@@ -1,10 +1,10 @@
-# Validação da versão 2.2.0
+# Validação da versão 2.3.0
 
 Data: 03/12/2026.
 
 ## Verificado neste ambiente
 
-- 51 testes Python (`unittest`) passaram.
+- 70 testes Python (`unittest`) passaram.
 - Sintaxe de `app/static/app.js` e `login.js` validada com `node --check`.
 - Scripts de instalação/inicialização validados com `bash -n`.
 - Código Python compilado sem erros de sintaxe.
@@ -30,7 +30,11 @@ Os testes verificam migração de usuários antigos sem alteração de IDs/hashe
 
 ## Páginas independentes
 
-Áreas separadas em documentos próprios, com layout e menu comuns renderizados no servidor. Os testes verificam conteúdo exclusivo por URL, navegação ativa, IDs únicos, ausência de âncoras de seção e login/perfil para cada página. A inicialização JavaScript foi exercitada em DOM simulado para 19 combinações de rota/perfil, incluindo atualização de estado e seleção de período, sem serviços externos; não substitui inspeção visual em navegador.
+Áreas separadas em documentos próprios, com layout e menu comuns renderizados no servidor. Os testes verificam conteúdo exclusivo por URL, navegação ativa, IDs únicos, ausência de âncoras de seção e login/perfil para cada página. A inicialização JavaScript foi exercitada em DOM simulado para 20 combinações de rota/perfil, incluindo atualização de estado e seleção de período, sem serviços externos; não substitui inspeção visual em navegador.
+
+## Scripts e seleção de estratégias
+
+Validação de formato JSON e limites, rejeição de executáveis, chaves duplicadas, NaN, campos desconhecidos e offsets futuros; regras de cruzamento/AND/OR, SMA/EMA/RSI, conflito de sinais, backtest sem dados futuros; persistência e seleção independente demo/real, versões imutáveis e hash. Testada migração de ordens antigas sem apagar IDs ou pendências. APIs exercitadas para validar, importar, selecionar, baixar, remover e avaliar a estratégia escolhida, com bloqueios de perfil, CSRF, execução, avaliação e compras pendentes. Motor simulado confirma execução da estratégia customizada, metadados da ordem, limites, pausa, confirmação real e bloqueio de script adulterado. Nenhuma compra real foi enviada.
 
 ## O que esses testes não comprovam
 

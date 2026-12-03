@@ -17,6 +17,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 - Preservar `data/`, `app.key`, `.env` e banco em migrações/atualizações. Nunca versionar segredos ou backups.
 - Telegram é independente do motor. Falha de mensagem não deve reenviar uma compra.
 - Não chamar uma estratégia de lucrativa/comprovada sem dados verificáveis. Dados sintéticos dos testes não são evidência financeira.
+- Estratégias importadas são JSON declarativo BINA v1, nunca Python/JS executado. Leia `app/strategy_examples/FORMATO_ESTRATEGIA.md` antes de alterar a gramática. Apenas admin gerencia `/strategies`; mudanças exigem motor parado e nenhuma pendência/avaliação. Preserve a seleção por modo, a versão imutável, o hash e metadados nas ordens antes de comprar. Scripts não podem alterar limites ou acessar credenciais.
 - Ranking de horários é retrospectivo, com mínimo de amostra; não deve alterar o robô sozinho.
 
 ## Validação

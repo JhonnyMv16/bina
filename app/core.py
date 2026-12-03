@@ -106,7 +106,7 @@ class Journal:
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
-        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''")]:
+        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'")]:
             if name not in columns:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
         self.account = None
@@ -130,9 +130,10 @@ class Journal:
     def unresolved(self):
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
-    def reserve(self, account, config, candle, direction):
-        cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency)
-            VALUES(?,?,?,?,?,?,'pending',?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency))
+    def reserve(self, account, config, candle, direction, strategy=None):
+        strategy=strategy or {'id':'builtin:ema-rsi','name':'EMA + RSI integrada','version':'1','sha256':'builtin'}
+        cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256)
+            VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256']))
         self.db.commit()  # journal BEFORE any buy request; survives process termination
         return cur.lastrowid
 
@@ -243,16 +244,16 @@ def parse_csv(text: str) -> list[Candle]:
     return rows
 
 
-def backtest(rows: list[Candle], config: Settings, payout: float = 0.8) -> dict:
+def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision=None, warmup=None) -> dict:
     """Fixed rules, final 30% holdout, next-bar entry. A simplified model, NOT broker fills."""
     if not math.isfinite(payout) or not 0.1 <= payout <= 2:
         raise ValueError('Pagamento simulado inválido.')
-    start = max(int(len(rows) * 0.7), config.slow * 3 + 2)
+    start = max(int(len(rows) * 0.7), (warmup if warmup is not None else config.slow * 3 + 2))
     deals, next_entry = [], start
     for i in range(start, len(rows) - config.duration_minutes + 1):
         if i < next_entry:
             continue
-        direction = signal(rows[max(0, i-500):i], config)
+        direction = (decision or signal)(rows[max(0, i-500):i], config)
         if not direction:
             continue
         entry = rows[i].open
