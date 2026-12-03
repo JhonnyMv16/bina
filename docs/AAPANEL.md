@@ -20,7 +20,7 @@ bash deploy/prepare-aapanel.sh python3.12
 
 Se o aaPanel usa outro caminho de Python, substitua `python3.12` por esse caminho. O script cria `.venv`, instala dependências e executa `configure.py` caso `.env` não exista. Ele não sobrescreve configurações existentes.
 
-3. Guarde a senha inicial gerada. O instalador prepara somente o acesso ao painel; os dados da Deriv são cadastrados depois em **Contas e segurança** no dashboard.
+3. Guarde a senha inicial gerada. O instalador prepara somente o acesso ao painel; os dados da Deriv são cadastrados depois em **Contas Deriv** no dashboard.
 4. Cadastre um processo Supervisor:
 
 | Campo | Valor de exemplo |
@@ -62,7 +62,7 @@ curl http://127.0.0.1:18080/health
 
 A resposta deve conter `"ok":true`. Se ainda estiver iniciando, consulte os logs abaixo e aguarde a inicialização antes de repetir a consulta. Se aparecer um erro de bind/porta ocupada, verifique o processo que já usa 18080 na VPS antes de iniciar.
 
-Depois publique o domínio usando [Apache sem Nginx](#apache-sem-nginx) ou [Nginx com Proxy Project](#nginx-com-proxy-project), ambos apontando para `http://127.0.0.1:18080`. Ative HTTPS e abra `https://SEU-SUBDOMINIO/login`. O usuário inicial é `admin`, com a senha exibida pelo `configure.py`. App ID, token e IDs Deriv são cadastrados em **Contas e segurança** depois do login.
+Depois publique o domínio usando [Apache sem Nginx](#apache-sem-nginx) ou [Nginx com Proxy Project](#nginx-com-proxy-project), ambos apontando para `http://127.0.0.1:18080`. Ative HTTPS e abra `https://SEU-SUBDOMINIO/login`. O usuário inicial é `admin`, com a senha exibida pelo `configure.py`. App ID, token e IDs Deriv são cadastrados em **Contas Deriv** depois do login.
 
 Se o site já estava configurado para a porta anterior, altere o destino do proxy para **18080**. Não é necessário criar outro container ou outro banco.
 
@@ -135,7 +135,7 @@ Os alertas de entrada são enviados após confirmação da compra. A fila possui
 
 ## Usuários pelo dashboard
 
-Abra **Usuários e senhas** para trocar a própria senha. Com perfil de administrador, use **Criar novo usuário**, escolha Operador ou Administrador e defina a senha inicial. Na lista, há opções de redefinir senha, alterar perfil e desativar/reativar acessos. Senhas precisam ter pelo menos 16 caracteres. Todos acessam o mesmo robô e histórico; não há cadastro público.
+Abra **Minha senha** para trocar a própria senha. Com perfil de administrador, abra **Usuários → Criar novo usuário**, escolha Operador ou Administrador e defina a senha inicial. Na lista, há opções de redefinir senha, alterar perfil e desativar/reativar acessos. Senhas precisam ter pelo menos 16 caracteres. Todos acessam o mesmo robô e histórico; não há cadastro público.
 
 ## Recuperar senha
 

@@ -14,7 +14,8 @@ Painel de uma instalação em VPS, com administradores e operadores e um motor a
 | `app/broker.py` | REST de OTP, validação do modo/endereço e RPC WebSocket da API nova Deriv |
 | `app/engine.py` | Estratégia em velas fechadas, controles, compra, liquidação, heartbeat e reconexão |
 | `app/integrations.py` | Criptografia Fernet de tokens e fila persistente Telegram |
-| `app/static/` | Login, dashboard, contas/segurança, Telegram e CSS responsivo |
+| `app/pages.py` e `app/templates/` | Rotas de página, layout comum e fragmentos independentes de cada área |
+| `app/static/` | Login, JavaScript compartilhado e CSS responsivo |
 | `tools.py` | Backup, recuperação de senha e conferência manual de ordens |
 | `deploy/` | Preparação Python para aaPanel e exemplo de proxy |
 
@@ -52,13 +53,17 @@ A migração adiciona `mode` e `currency` à tabela antiga. Ordens antigas são 
 
 `data/app.key` é criado uma vez com permissão 600 e deve acompanhar os backups do banco. Fernet protege o token armazenado; quem obtiver banco e chave pode decifrá-lo. Permissões do servidor continuam essenciais. Não gere uma nova chave para uma base existente, não a envie ao GitHub e não remova `data/` ao atualizar.
 
+## Páginas e navegação
+
+Cada área tem URL própria, renderizada no servidor com `app/templates/layout.html` e apenas o fragmento solicitado em `app/templates/pages/`. `/` contém resumo e controles; `/market`, mercado/calendário; `/strategy`, parâmetros; `/analytics`, horários; `/backtest`, avaliação; `/history`, ordens/exportação; `/activity`, diário; `/settings`, contas; `/telegram`, alertas; `/users`, administração de acessos; `/profile`, senha pessoal. Não há seções ocultas de outras páginas no documento, nem navegação de menu por âncoras. Login é obrigatório em todas. Contas, Telegram e usuários exigem administrador; operadores são redirecionados para `/profile`. O JavaScript registra controles apenas quando os elementos estão presentes e só consulta a análise por período nas páginas que a utilizam.
+
 ## Autenticação
 
 Senha com scrypt `N=131072`, `r=8`, `p=1`, salt individual de 16 bytes. Sessões usam 32 bytes aleatórios e são armazenadas por SHA-256, com expiração absoluta em 12 horas. Cookies HttpOnly, SameSite Strict e Secure por padrão. Troca/recuperação de senha revoga todas as sessões.
 
 Cinco falhas por IP em 15 minutos bloqueiam novas tentativas nesse IP. O proxy local deve encaminhar IP real corretamente; não aceite cabeçalhos falsificáveis de clientes externos. O sistema não inclui MFA nem recuperação por email; a recuperação é local por terminal da VPS. Não há cadastro público de usuários.
 
-A página `/users` permite trocar a própria senha e, para administradores, criar usuários, redefinir senhas de outros acessos, alterar perfis e desativar/reativar contas. Novos usuários usam `operator` por padrão. O operador acompanha dados e pode controlar o motor com as contas/limites existentes, inclusive iniciar real com a confirmação explícita já exigida; ele não altera usuários, credenciais, Telegram ou parâmetros de risco/estratégia.
+A página `/profile` permite trocar a própria senha. A página `/users` permite aos administradores criar usuários, redefinir senhas de outros acessos, alterar perfis e desativar/reativar contas. Novos usuários usam `operator` por padrão. O operador acompanha dados e pode controlar o motor com as contas/limites existentes, inclusive iniciar real com a confirmação explícita já exigida; ele não altera usuários, credenciais, Telegram ou parâmetros de risco/estratégia.
 
 As dependências `authenticated` e `administrator` aplicam as permissões no backend. A sessão sempre consulta o perfil/estado ativo atual no banco. A UI oculta o que não é permitido, mas não é a camada de autorização. Atualizações de perfil/estado e redefinições de senha revogam sessões. Não é permitido desativar/destituir o próprio administrador nem remover o último administrador ativo. Redefinir a própria senha pelo endpoint administrativo é bloqueado: use a rota pessoal com a senha atual.
 
@@ -72,7 +77,7 @@ O modo selecionado é persistido, mas não o estado de execução. Após reinici
 
 Credenciais e saldos vêm do servidor, nunca de JavaScript confiável por presunção. A URL de OTP só é aceita em `wss://api.derivws.com/trading/v1/options/ws/{modo}`. As estatísticas são filtradas pela conta e pelo modo; análises monetárias também filtram a moeda. O aplicativo não converte moedas. Operações manuais fora do BINA não são importadas para o diário.
 
-O cadastro e a alteração de App ID, ID de conta e PAT da Deriv são feitos em **Contas e segurança**, pelas rotas autenticadas `/api/accounts/{modo}`. O banco é a fonte exclusiva dessas credenciais, inclusive para `tools.py`. `configure.py` gera apenas a configuração de acesso inicial e execução; não solicita dados da corretora. Variáveis antigas da Deriv no ambiente são ignoradas e não sobrescrevem o banco. Para instalações antigas sem conta no banco, o operador cadastra os valores no dashboard; nenhum arquivo antigo é removido automaticamente.
+O cadastro e a alteração de App ID, ID de conta e PAT da Deriv são feitos em **Contas Deriv**, pelas rotas autenticadas `/api/accounts/{modo}`. O banco é a fonte exclusiva dessas credenciais, inclusive para `tools.py`. `configure.py` gera apenas a configuração de acesso inicial e execução; não solicita dados da corretora. Variáveis antigas da Deriv no ambiente são ignoradas e não sobrescrevem o banco. Para instalações antigas sem conta no banco, o operador cadastra os valores no dashboard; nenhum arquivo antigo é removido automaticamente.
 
 Se uma base antiga contém ordens pendentes mas nenhuma conta configurada no banco, o dashboard permite restaurar somente o cadastro da mesma conta e modo vinculados a todas essas ordens. Isso não troca a conta nem inicia o motor: apenas permite conectar para conferir os contratos. Depois de restaurado o cadastro, o bloqueio normal de alterações enquanto houver pendências continua valendo.
 

@@ -30,6 +30,10 @@ bash -n deploy/start.sh deploy/prepare-aapanel.sh
 
 Teste migração do banco anterior, isolamento entre contas, autenticação, rejeições e respostas perdidas ao alterar essas áreas. Não publique mudanças sem descrever o que foi verificado e quais integrações continuam sem validação autenticada.
 
+## Páginas
+
+Cada área tem URL e documento próprios, com layout comum em `app/templates/layout.html` e conteúdo em `app/templates/pages/`, renderizados por `app/pages.py`. Não reunir novamente áreas em uma página longa nem usar âncoras do dashboard como itens de menu. O JavaScript compartilhado deve funcionar com elementos ausentes nas outras páginas. Contas, Telegram e usuários exigem administrador; a senha pessoal fica em `/profile`.
+
 ## Organização
 
-Backend FastAPI em `app/`; UI sem framework em `app/static/`; scripts de aaPanel em `deploy/`; testes em `tests/`; documentação em `docs/`. O projeto usa SQLite, não requer MySQL. Para instalação, o ponto de entrada ASGI é `app.main:app`. Não use servidor WSGI.
+Backend FastAPI em `app/`; templates de páginas em `app/templates/`, JavaScript/CSS sem framework em `app/static/`; scripts de aaPanel em `deploy/`; testes em `tests/`; documentação em `docs/`. O projeto usa SQLite, não requer MySQL. Para instalação, o ponto de entrada ASGI é `app.main:app`. Não use servidor WSGI.

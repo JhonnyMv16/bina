@@ -84,8 +84,8 @@ class UserApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/auth/me').json()['role'],'operator')
         self.assertEqual(self.client.get('/api/status').status_code,200)
         self.assertEqual(self.client.get('/users').status_code,200)
-        self.assertEqual(self.client.get('/settings').url.path,'/users')
-        self.assertEqual(self.client.get('/telegram').url.path,'/users')
+        self.assertEqual(self.client.get('/settings').url.path,'/profile')
+        self.assertEqual(self.client.get('/telegram').url.path,'/profile')
         for path in ['/api/users','/api/accounts','/api/telegram']:
             self.assertEqual(self.client.get(path).status_code,403,path)
         denied=[('post','/api/users',{'username':'attacker','password':OP_PASSWORD,'role':'admin'}),
@@ -151,6 +151,55 @@ class UserApiTests(unittest.TestCase):
             def handle_starttag(self,tag,attrs):self.ids.extend(v for k,v in attrs if k=='id')
         text=self.client.get('/users').text;p=Collector();p.feed(text)
         self.assertEqual(len(p.ids),len(set(p.ids)))
-        for name in ['createUserForm','resetUserForm','passwordForm','userRows','usersPage','strategyFields']:
+        for name in ['createUserForm','resetUserForm','userRows','usersPage']:
             self.assertIn(name,p.ids)
         self.assertNotIn(ADMIN_PASSWORD,text)
+        self.assertNotIn('id="passwordForm"',text)
+        self.assertIn('id="passwordForm"',self.client.get('/profile').text)
+        self.assertIn('id="strategyFields"',self.client.get('/strategy').text)
+
+    def test_pages_render_only_the_requested_area_with_active_navigation(self):
+        from app.pages import PAGES
+        from html.parser import HTMLParser
+        class Page(HTMLParser):
+            def __init__(self):super().__init__();self.ids=[];self.areas=[];self.current=[]
+            def handle_starttag(self,tag,attrs):
+                attrs=dict(attrs)
+                if 'id' in attrs:self.ids.append(attrs['id'])
+                if 'data-page' in attrs:self.areas.append(attrs['data-page'])
+                if tag=='a' and attrs.get('aria-current')=='page':self.current.append(attrs['href'])
+        for path,name,title,_,_,_ in PAGES:
+            with self.subTest(path=path):
+                response=self.client.get(path)
+                self.assertEqual(response.status_code,200)
+                parsed=Page();parsed.feed(response.text)
+                self.assertEqual(parsed.areas,[name])
+                self.assertEqual(parsed.current,[path])
+                self.assertEqual(len(parsed.ids),len(set(parsed.ids)))
+                self.assertIn(f'<title>{title} · BINA</title>',response.text)
+                self.assertNotIn('{{',response.text)
+                self.assertNotIn('href="/#',response.text)
+        dashboard=self.client.get('/').text
+        for forbidden in ['id="settings"','id="backtest"','id="trades"','id="logs"','id="hourGrid"','id="passwordForm"']:
+            self.assertNotIn(forbidden,dashboard)
+        self.assertIn('href="/api/export"',self.client.get('/history').text)
+
+    def test_page_access_requires_login_and_respects_role(self):
+        from app.pages import PAGES
+        self.create();self.login('operator',OP_PASSWORD)
+        for path,name,_,_,restricted,_ in PAGES:
+            with self.subTest(path=path):
+                response=self.client.get(path,follow_redirects=False)
+                if restricted:
+                    self.assertEqual(response.status_code,303)
+                    self.assertEqual(response.headers['location'],'/profile')
+                else:
+                    self.assertEqual(response.status_code,200)
+                    self.assertIn(f'data-page="{name}"',response.text)
+                    for url in ['/users','/settings','/telegram']:
+                        self.assertNotIn(f'data-nav="{url}"',response.text)
+        self.client.post('/api/auth/logout',headers=HEADERS)
+        for path,*_ in PAGES:
+            response=self.client.get(path,follow_redirects=False)
+            self.assertEqual(response.status_code,303)
+            self.assertEqual(response.headers['location'],'/login')

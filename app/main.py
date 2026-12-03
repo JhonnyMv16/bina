@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,Form,Query,Path as APIPath
-from fastapi.responses import FileResponse,JSONResponse,RedirectResponse,Response
+from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,RedirectResponse,Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel,ConfigDict
@@ -19,6 +19,7 @@ from .broker import Deriv,BrokerError
 from .core import Journal,Settings,parse_csv,backtest
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
+from .pages import PAGE_BY_PATH,render_page
 from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
 
 ROOT=Path(__file__).parent
@@ -102,7 +103,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'2.1.0'}
+async def health():return {'ok':True,'version':'2.2.0'}
 
 
 @app.get('/login')
@@ -113,11 +114,18 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/settings')
 @app.get('/telegram')
 @app.get('/users')
+@app.get('/profile')
+@app.get('/market')
+@app.get('/strategy')
+@app.get('/history')
+@app.get('/analytics')
+@app.get('/backtest')
+@app.get('/activity')
 async def page(request:Request):
     user=app.state.auth.user(request.cookies.get(COOKIE))
     if not user:return RedirectResponse('/login',status_code=303)
-    if request.url.path in ('/settings','/telegram') and user['role']!='admin':return RedirectResponse('/users',status_code=303)
-    return FileResponse(ROOT/'static/index.html')
+    if PAGE_BY_PATH[request.url.path][4] and user['role']!='admin':return RedirectResponse('/profile',status_code=303)
+    return HTMLResponse(render_page(request.url.path,user['role']))
 
 
 @app.post('/api/auth/login')
@@ -184,7 +192,7 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='2.1.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='2.2.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         strategy='EMA + RSI · experimental, não comprovada',config=e.journal.config().model_dump(),metrics=e.journal.metrics(),

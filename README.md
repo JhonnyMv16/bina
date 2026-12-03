@@ -6,8 +6,10 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Recursos
 
+Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Estratégia e risco, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
+
 - Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
-- Página **Usuários e senhas**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
+- Páginas **Usuários** e **Minha senha**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
 - Dashboard com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
 - Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
 - Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
@@ -81,29 +83,29 @@ docker compose ps
 
 Antes de atualizar um robô em uso, pare as entradas no dashboard e aguarde a liquidação. `.env` e o volume de dados são preservados. O passo a passo está em [docs/AAPANEL.md](docs/AAPANEL.md).
 
-O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Usuários e senhas → Minha senha**, ou use a recuperação local. Não existe senha fixa distribuída no código.
+O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Minha senha**, ou use a recuperação local. Não existe senha fixa distribuída no código.
 
-O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cadastrados e alterados em **Dashboard → Contas e segurança**, separadamente para demo e real. O robô e as ferramentas utilizam as credenciais do banco; essas informações não devem ser configuradas no `.env`.
+O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cadastrados e alterados em **Dashboard → Contas Deriv**, separadamente para demo e real. O robô e as ferramentas utilizam as credenciais do banco; essas informações não devem ser configuradas no `.env`.
 
 `COOKIE_SECURE=true` é o padrão: o login deve ser acessado por HTTPS. Para desenvolvimento local isolado, pode usar `COOKIE_SECURE=false`; não use essa opção em um site público.
 
 ## Primeira configuração
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
-2. Em **Contas e segurança**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
+2. Em **Contas Deriv**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
 3. Clique em **Conectar Deriv**. Confirme saldo, moeda, ativo e parâmetros antes de iniciar.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
 A conta real é configurada separadamente. O endereço retornado pela Deriv deve corresponder exatamente ao modo selecionado. Trocar conta exige motor parado e ausência de ordens pendentes. Selecionar ou conectar uma conta real não inicia compras; iniciar o motor real exige confirmação explícita no painel.
 
-As configurações já salvas no banco são preservadas ao atualizar. Em uma instalação antiga que tenha dados da Deriv apenas no `.env`, copie-os para **Contas e segurança** pelo painel. O atualizador não apaga nem reescreve seu `.env`; os campos antigos da Deriv deixam de ser utilizados.
+As configurações já salvas no banco são preservadas ao atualizar. Em uma instalação antiga que tenha dados da Deriv apenas no `.env`, copie-os para **Contas Deriv** pelo painel. O atualizador não apaga nem reescreve seu `.env`; os campos antigos da Deriv deixam de ser utilizados.
 
 A disponibilidade de produtos, ativos, moeda, valores e vencimentos depende da conta e região. A API pode recusar operações que não sejam permitidas. Consulte os [termos da Deriv](https://deriv.com/terms-and-conditions) e o [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com).
 
 ## Usuários e senhas
 
-No dashboard, abra **Usuários e senhas**. Cada usuário troca a própria senha em **Minha senha**, informando a atual. Administradores também podem criar acessos, redefinir senhas de outros usuários e desativar/reativar contas.
+No menu, abra **Minha senha** para trocar sua senha informando a atual. Administradores gerenciam os acessos na página **Usuários**, onde podem criar contas, redefinir senhas de outros usuários e desativar/reativar acessos.
 
 | Perfil | Acesso |
 |---|---|

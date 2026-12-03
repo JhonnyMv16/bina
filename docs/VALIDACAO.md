@@ -1,10 +1,10 @@
-# Validação da versão 2.1.0
+# Validação da versão 2.2.0
 
 Data: 03/12/2026.
 
 ## Verificado neste ambiente
 
-- 49 testes Python (`unittest`) passaram.
+- 51 testes Python (`unittest`) passaram.
 - Sintaxe de `app/static/app.js` e `login.js` validada com `node --check`.
 - Scripts de instalação/inicialização validados com `bash -n`.
 - Código Python compilado sem erros de sintaxe.
@@ -24,9 +24,13 @@ A porta padrão é **18080** no processo Python, no servidor do container, no he
 
 ## Usuários e senhas
 
-Adicionada a página `/users` para criar usuários, definir perfil, desativar/reativar acessos, redefinir senhas de outros usuários como administrador e alterar a própria senha com confirmação da atual. As permissões são verificadas no backend, incluindo bloqueio de operadores nas rotas administrativas. Mudanças de senha/perfil/estado revogam sessões.
+A página `/users` permite criar usuários, definir perfil, desativar/reativar acessos e redefinir senhas como administrador. A página `/profile` permite alterar a própria senha com confirmação da atual. As permissões são verificadas no backend, incluindo bloqueio de operadores nas rotas administrativas. Mudanças de senha/perfil/estado revogam sessões.
 
 Os testes verificam migração de usuários antigos sem alteração de IDs/hashes/sessões, manutenção de um administrador ativo, bloqueio de autodesativação/rebaixamento, rejeição de cadastro público e CSRF, senhas protegidas, nomes duplicados e ciclo de troca/redefinição de senha. Todos usam usuários fictícios em bancos temporários. Não foram criados acessos na VPS do usuário. O HTML foi inspecionado quanto a IDs únicos e referências do JavaScript; a conferência visual em navegador continua pendente.
+
+## Páginas independentes
+
+Áreas separadas em documentos próprios, com layout e menu comuns renderizados no servidor. Os testes verificam conteúdo exclusivo por URL, navegação ativa, IDs únicos, ausência de âncoras de seção e login/perfil para cada página. A inicialização JavaScript foi exercitada em DOM simulado para 19 combinações de rota/perfil, incluindo atualização de estado e seleção de período, sem serviços externos; não substitui inspeção visual em navegador.
 
 ## O que esses testes não comprovam
 
