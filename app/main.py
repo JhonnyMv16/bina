@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,Form,Query
+from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,Form,Query,Path as APIPath
 from fastapi.responses import FileResponse,JSONResponse,RedirectResponse,Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
@@ -19,7 +19,7 @@ from .broker import Deriv,BrokerError
 from .core import Journal,Settings,parse_csv,backtest
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
-from .auth import Auth,COOKIE,LoginInput,PasswordInput
+from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
 
 ROOT=Path(__file__).parent
 DATA=Path(os.getenv('DATA_DIR','data'))
@@ -28,9 +28,14 @@ DATA=Path(os.getenv('DATA_DIR','data'))
 def secure_cookie(): return os.getenv('COOKIE_SECURE','true').lower()!='false'
 
 
-async def admin(request:Request):
+async def authenticated(request:Request):
     user=request.app.state.auth.user(request.cookies.get(COOKIE))
     if not user: raise HTTPException(401,'Entre na sua conta para continuar.')
+    return user
+
+
+async def administrator(user=Depends(authenticated)):
+    if user['role']!='admin':raise HTTPException(403,'Somente administradores podem realizar essa ação.')
     return user
 
 
@@ -97,7 +102,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'2.0.1'}
+async def health():return {'ok':True,'version':'2.1.0'}
 
 
 @app.get('/login')
@@ -107,8 +112,11 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/')
 @app.get('/settings')
 @app.get('/telegram')
+@app.get('/users')
 async def page(request:Request):
-    if not app.state.auth.user(request.cookies.get(COOKIE)):return RedirectResponse('/login',status_code=303)
+    user=app.state.auth.user(request.cookies.get(COOKIE))
+    if not user:return RedirectResponse('/login',status_code=303)
+    if request.url.path in ('/settings','/telegram') and user['role']!='admin':return RedirectResponse('/users',status_code=303)
     return FileResponse(ROOT/'static/index.html')
 
 
@@ -129,22 +137,54 @@ async def logout(request:Request):
 
 
 @app.get('/api/auth/me')
-async def me(user=Depends(admin)):return {'username':user['username']}
+async def me(user=Depends(authenticated)):return user
 
 
 @app.put('/api/auth/password')
-async def change_password(data:PasswordInput,user=Depends(admin)):
+async def change_password(data:PasswordInput,user=Depends(authenticated)):
     app.state.auth.password(user['id'],data.current_password,data.new_password)
-    app.state.engine.journal.log('Senha do administrador alterada; sessões anteriores invalidadas.')
+    app.state.engine.journal.log(f"Senha do usuário {user['username']} alterada; sessões anteriores invalidadas.")
     response=JSONResponse({'ok':True});response.delete_cookie(COOKIE,path='/');return response
 
 
-@app.get('/api/status',dependencies=[Depends(admin)])
+@app.exception_handler(UserNotFound)
+async def missing_user(request,exc):return JSONResponse({'detail':str(exc)},status_code=404)
+
+
+@app.get('/api/users')
+async def users(user=Depends(administrator)):
+    return app.state.auth.users()
+
+
+@app.post('/api/users',status_code=201)
+async def create_user(data:CreateUserInput,user=Depends(administrator)):
+    created=app.state.auth.create_user(data.username,data.password,data.role)
+    app.state.engine.journal.log(f"Usuário {created['username']} criado por {user['username']} com perfil {data.role}.")
+    return created
+
+
+@app.put('/api/users/{user_id}')
+async def update_user(data:UpdateUserInput,user_id:int=APIPath(ge=1),user=Depends(administrator)):
+    updated=app.state.auth.update_user(user_id,data.role,data.active,user['id'])
+    app.state.engine.journal.log(f"Acesso de {updated['username']} atualizado por {user['username']}: perfil {data.role}, ativo={data.active}.")
+    return updated
+
+
+@app.put('/api/users/{user_id}/password')
+async def reset_user_password(data:ResetUserPasswordInput,user_id:int=APIPath(ge=1),user=Depends(administrator)):
+    if user_id==user['id']:raise ValueError('Para mudar sua própria senha, informe a senha atual em Minha senha.')
+    target=app.state.auth.public_user(user_id)
+    app.state.auth.reset_password(user_id,data.new_password)
+    app.state.engine.journal.log(f"Senha de {target['username']} redefinida por {user['username']}; sessões invalidadas.")
+    return {'ok':True}
+
+
+@app.get('/api/status',dependencies=[Depends(authenticated)])
 async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='2.0.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='2.1.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         strategy='EMA + RSI · experimental, não comprovada',config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -152,13 +192,13 @@ async def status():
         unresolved=len(e.journal.unresolved()),report=json.loads(r['value']) if r else None)
 
 
-@app.get('/api/accounts',dependencies=[Depends(admin)])
+@app.get('/api/accounts',dependencies=[Depends(administrator)])
 async def accounts():
     j=app.state.engine.journal
     return {mode:{k:v for k,v in {**j.integration('account_'+mode,{}),'token_configured':bool(j.integration('account_'+mode,{}).get('token_encrypted'))}.items() if k!='token_encrypted'} for mode in ('demo','real')}
 
 
-@app.put('/api/accounts/{mode}',dependencies=[Depends(admin)])
+@app.put('/api/accounts/{mode}',dependencies=[Depends(administrator)])
 async def account_save(mode:Literal['demo','real'],data:AccountInput):
     e=app.state.engine;j=e.journal
     async with e.gate:
@@ -186,7 +226,7 @@ class ModeInput(BaseModel):
     mode:Literal['demo','real']
 
 
-@app.post('/api/mode',dependencies=[Depends(admin)])
+@app.post('/api/mode',dependencies=[Depends(authenticated)])
 async def switch_mode(data:ModeInput):
     e=app.state.engine
     async with e.gate:
@@ -201,7 +241,7 @@ async def switch_mode(data:ModeInput):
     return {'mode':data.mode}
 
 
-@app.post('/api/connect',dependencies=[Depends(admin)])
+@app.post('/api/connect',dependencies=[Depends(authenticated)])
 async def connect():
     e=app.state.engine
     async with e.gate:
@@ -219,11 +259,11 @@ async def connect():
     return {'connected':True}
 
 
-@app.get('/api/symbols',dependencies=[Depends(admin)])
+@app.get('/api/symbols',dependencies=[Depends(authenticated)])
 async def symbols():return await app.state.engine.broker.symbols()
 
 
-@app.put('/api/settings',dependencies=[Depends(admin)])
+@app.put('/api/settings',dependencies=[Depends(administrator)])
 async def settings(config:Settings):
     e=app.state.engine
     async with e.gate:
@@ -237,26 +277,26 @@ class StartInput(BaseModel):
     confirm_real:bool=False
 
 
-@app.post('/api/start',dependencies=[Depends(admin)])
+@app.post('/api/start',dependencies=[Depends(authenticated)])
 async def start(data:StartInput=StartInput()):
     await app.state.engine.start(confirm_real=data.confirm_real);return {'running':True}
 
 
-@app.post('/api/stop',dependencies=[Depends(admin)])
+@app.post('/api/stop',dependencies=[Depends(authenticated)])
 async def stop():await app.state.engine.stop();return {'running':False}
 
 
-@app.get('/api/analytics',dependencies=[Depends(admin)])
+@app.get('/api/analytics',dependencies=[Depends(authenticated)])
 async def analytics(days:int=Query(default=30,ge=1,le=365)):
     return app.state.engine.journal.analytics(days)
 
 
-@app.get('/api/orders',dependencies=[Depends(admin)])
+@app.get('/api/orders',dependencies=[Depends(authenticated)])
 async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
     return app.state.engine.journal.history(limit,offset)
 
 
-@app.get('/api/export',dependencies=[Depends(admin)])
+@app.get('/api/export',dependencies=[Depends(authenticated)])
 async def export():
     stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled']
     writer=csv.DictWriter(stream,fieldnames=fields,extrasaction='ignore');writer.writeheader()
@@ -264,20 +304,20 @@ async def export():
     return Response('\ufeff'+stream.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=bina-operacoes.csv'})
 
 
-@app.get('/api/telegram',dependencies=[Depends(admin)])
+@app.get('/api/telegram',dependencies=[Depends(administrator)])
 async def telegram_config():return app.state.telegram.public()
 
 
-@app.put('/api/telegram',dependencies=[Depends(admin)])
+@app.put('/api/telegram',dependencies=[Depends(administrator)])
 async def telegram_save(data:TelegramInput):
     app.state.telegram.save(data);app.state.engine.journal.log('Preferências do Telegram atualizadas.');return app.state.telegram.public()
 
 
-@app.post('/api/telegram/test',dependencies=[Depends(admin)])
+@app.post('/api/telegram/test',dependencies=[Depends(administrator)])
 async def telegram_test():await app.state.telegram.test();return {'ok':True}
 
 
-@app.post('/api/backtest',dependencies=[Depends(admin)])
+@app.post('/api/backtest',dependencies=[Depends(authenticated)])
 async def test(file:UploadFile=File(...),payout:float=Form(0.8)):
     raw=await file.read(8_000_001)
     if len(raw)>8_000_000:raise ValueError('CSV excede 8 MB.')
@@ -290,7 +330,7 @@ async def test(file:UploadFile=File(...),payout:float=Form(0.8)):
     return report
 
 
-@app.get('/api/report',dependencies=[Depends(admin)])
+@app.get('/api/report',dependencies=[Depends(authenticated)])
 async def report():
     row=app.state.engine.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
     if not row:raise HTTPException(404,'Nenhuma avaliação realizada.')

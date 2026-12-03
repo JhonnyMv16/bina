@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Painel de um operador em uma VPS, com um usuário administrador inicial e um motor ativo por banco. Negocia contratos Deriv CALL/PUT por regra EMA/RSI, com credenciais demo e real separadas. Não é plataforma multiusuário/multitenant, carteira de terceiros, serviço de saques ou estratégia com rentabilidade demonstrada.
+Painel de uma instalação em VPS, com administradores e operadores e um motor ativo por banco. Todos os usuários compartilham o robô, contas Deriv, configurações e histórico da instalação; não há isolamento por cliente/tenant. Negocia contratos Deriv CALL/PUT por regra EMA/RSI, com credenciais demo e real separadas. Não é carteira de terceiros, serviço de saques ou estratégia com rentabilidade demonstrada.
 
 ## Componentes
 
@@ -38,7 +38,7 @@ SQLite com WAL e `synchronous=FULL`. Todas as consultas de estado do servidor us
 
 | Tabela | Conteúdo |
 |---|---|
-| `users` | Usuário, hash scrypt e criação |
+| `users` | Usuário, hash scrypt, criação, perfil `admin`/`operator` e estado ativo |
 | `sessions` | SHA-256 do token aleatório, usuário e validade |
 | `login_attempts` | Falhas recentes por IP, janela de 15 minutos |
 | `config` | Parâmetros independentes: ID 1 demo, ID 2 real |
@@ -57,6 +57,12 @@ A migração adiciona `mode` e `currency` à tabela antiga. Ordens antigas são 
 Senha com scrypt `N=131072`, `r=8`, `p=1`, salt individual de 16 bytes. Sessões usam 32 bytes aleatórios e são armazenadas por SHA-256, com expiração absoluta em 12 horas. Cookies HttpOnly, SameSite Strict e Secure por padrão. Troca/recuperação de senha revoga todas as sessões.
 
 Cinco falhas por IP em 15 minutos bloqueiam novas tentativas nesse IP. O proxy local deve encaminhar IP real corretamente; não aceite cabeçalhos falsificáveis de clientes externos. O sistema não inclui MFA nem recuperação por email; a recuperação é local por terminal da VPS. Não há cadastro público de usuários.
+
+A página `/users` permite trocar a própria senha e, para administradores, criar usuários, redefinir senhas de outros acessos, alterar perfis e desativar/reativar contas. Novos usuários usam `operator` por padrão. O operador acompanha dados e pode controlar o motor com as contas/limites existentes, inclusive iniciar real com a confirmação explícita já exigida; ele não altera usuários, credenciais, Telegram ou parâmetros de risco/estratégia.
+
+As dependências `authenticated` e `administrator` aplicam as permissões no backend. A sessão sempre consulta o perfil/estado ativo atual no banco. A UI oculta o que não é permitido, mas não é a camada de autorização. Atualizações de perfil/estado e redefinições de senha revogam sessões. Não é permitido desativar/destituir o próprio administrador nem remover o último administrador ativo. Redefinir a própria senha pelo endpoint administrativo é bloqueado: use a rota pessoal com a senha atual.
+
+A migração adiciona `role='admin'` e `active=1` a usuários existentes, preservando IDs, hashes de senha, sessões válidas e histórico. O administrador inicial continua sendo criado só quando a tabela está vazia. Nomes novos têm 3–80 letras ASCII/números/ponto/hífen/sublinhado, sem duplicatas inclusive por diferença apenas de maiúsculas/minúsculas. Respostas públicas não incluem hash ou senha. As senhas permanecem entre 16 e 256 caracteres.
 
 Operações mutáveis exigem `X-Robot-Request: 1`, sessão válida e políticas SameSite. Não há CORS permissivo. CSP restringe scripts/estilos a arquivos da própria origem; mensagens e dados são inseridos no DOM via `textContent`, não HTML arbitrário.
 
@@ -95,6 +101,7 @@ O backtest é separado do diário conectado. Usa OHLC e pagamento fixo, simula e
 | Grupo | Rotas |
 |---|---|
 | Sessão | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `PUT /api/auth/password` |
+| Usuários (admin) | `GET /api/users`, `POST /api/users`, `PUT /api/users/{id}`, `PUT /api/users/{id}/password` |
 | Contas | `GET /api/accounts`, `PUT /api/accounts/{demo|real}`, `POST /api/mode`, `POST /api/connect` |
 | Motor | `GET /api/status`, `PUT /api/settings`, `POST /api/start`, `POST /api/stop` |
 | Estatísticas | `GET /api/analytics?days=30`, `GET /api/orders?limit=100&offset=0`, `GET /api/export` |
@@ -104,4 +111,4 @@ O backtest é separado do diário conectado. Usa OHLC e pagamento fixo, simula e
 
 ## Limites atuais
 
-Um operador/uma instância; não implementar múltiplos workers sem redesenhar coordenação. SQLite é o banco do sistema, não MySQL do aaPanel. Não há provedor de notícias contratado ou dados históricos reais embutidos. Nenhuma credencial real foi fornecida e não houve ordem autenticada na entrega. Inspeção visual e build no ambiente de destino precisam ser confirmados conforme `VALIDACAO.md`.
+Uma instalação/um motor com acessos compartilhados; não implementar múltiplos workers nem isolamento por cliente sem redesenhar coordenação. SQLite é o banco do sistema, não MySQL do aaPanel. Não há provedor de notícias contratado ou dados históricos reais embutidos. Nenhuma credencial real foi fornecida e não houve ordem autenticada na entrega. Inspeção visual e build no ambiente de destino precisam ser confirmados conforme `VALIDACAO.md`.

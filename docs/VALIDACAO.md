@@ -1,10 +1,10 @@
-# Validação da versão 2.0.1
+# Validação da versão 2.1.0
 
 Data: 03/12/2026.
 
 ## Verificado neste ambiente
 
-- 40 testes Python (`unittest`) passaram.
+- 49 testes Python (`unittest`) passaram.
 - Sintaxe de `app/static/app.js` e `login.js` validada com `node --check`.
 - Scripts de instalação/inicialização validados com `bash -n`.
 - Código Python compilado sem erros de sintaxe.
@@ -21,6 +21,12 @@ App ID, token e ID da conta são cadastrados exclusivamente no painel e persisti
 ## Porta e atualização da instalação
 
 A porta padrão é **18080** no processo Python, no servidor do container, no healthcheck Docker, no mapeamento local do Compose e nos exemplos de proxy do aaPanel. A configuração foi conferida para manter esses pontos consistentes. A documentação inclui consulta de saúde após iniciar e os comandos de atualização do GitHub seguidos de reconstrução da imagem. Nenhuma porta foi alterada diretamente em uma VPS do usuário.
+
+## Usuários e senhas
+
+Adicionada a página `/users` para criar usuários, definir perfil, desativar/reativar acessos, redefinir senhas de outros usuários como administrador e alterar a própria senha com confirmação da atual. As permissões são verificadas no backend, incluindo bloqueio de operadores nas rotas administrativas. Mudanças de senha/perfil/estado revogam sessões.
+
+Os testes verificam migração de usuários antigos sem alteração de IDs/hashes/sessões, manutenção de um administrador ativo, bloqueio de autodesativação/rebaixamento, rejeição de cadastro público e CSRF, senhas protegidas, nomes duplicados e ciclo de troca/redefinição de senha. Todos usam usuários fictícios em bancos temporários. Não foram criados acessos na VPS do usuário. O HTML foi inspecionado quanto a IDs únicos e referências do JavaScript; a conferência visual em navegador continua pendente.
 
 ## O que esses testes não comprovam
 

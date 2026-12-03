@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const pathname=window.location.pathname;
-let loaded=false,busy=false,refreshing=false,state=null;
+let loaded=false,busy=false,refreshing=false,state=null,profile=null;
 const form=$('settings');
 const money=n=>n==null?'—':Number(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const date=n=>new Date(n*1000).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
@@ -85,9 +85,52 @@ $('telegramForm').addEventListener('submit',async e=>{e.preventDefault();const d
 $('telegramTest').addEventListener('click',async e=>{e.target.disabled=true;try{await api('telegram/test','POST');toast('Mensagem de teste enviada.')}catch(err){toast(err.message)}finally{e.target.disabled=false;loadTelegram(false)}});
 $('logout').addEventListener('click',async()=>{try{await api('auth/logout','POST');window.location.assign('/login')}catch(err){toast(err.message)}});
 $('menu').addEventListener('click',()=>{const open=$('sidebar').classList.toggle('open');$('menu').setAttribute('aria-expanded',String(open))});
-$('dashboardPage').hidden=pathname!=='/';$('settingsPage').hidden=pathname!=='/settings';$('telegramPage').hidden=pathname!=='/telegram';
+$('dashboardPage').hidden=pathname!=='/';$('settingsPage').hidden=pathname!=='/settings';$('telegramPage').hidden=pathname!=='/telegram';$('usersPage').hidden=pathname!=='/users';
 for(const a of document.querySelectorAll('[data-nav]'))a.classList.toggle('active',a.dataset.nav===pathname);
-if(pathname==='/settings'){$('pageTitle').textContent='Suas contas. Seu acesso.';$('pageSubtitle').textContent='Credenciais protegidas e configurações separadas por ambiente.';loadAccounts().catch(e=>toast(e.message))}
-if(pathname==='/telegram'){$('pageTitle').textContent='Acompanhe de onde estiver.';$('pageSubtitle').textContent='Escolha quais alertas deseja receber no Telegram.';loadTelegram(true).catch(e=>toast(e.message))}
-api('auth/me').then(u=>{$('user').textContent=u.username}).catch(()=>{});
-refresh();setInterval(refresh,5000);
+if(pathname==='/settings'){$('pageTitle').textContent='Suas contas da Deriv.';$('pageSubtitle').textContent='Credenciais protegidas e configurações separadas por ambiente.'}
+if(pathname==='/telegram'){$('pageTitle').textContent='Acompanhe de onde estiver.';$('pageSubtitle').textContent='Escolha quais alertas deseja receber no Telegram.'}
+if(pathname==='/users'){$('pageTitle').textContent='Usuários e senhas.';$('pageSubtitle').textContent='Cuide do seu acesso e das pessoas que operam com você.'}
+async function initialize(){
+ try{
+  profile=await api('auth/me');
+  const isAdmin=profile.role==='admin';
+  $('user').textContent=profile.username+' · '+(isAdmin?'Administrador':'Operador');
+  for(const el of document.querySelectorAll('[data-admin]'))el.hidden=!isAdmin;
+  $('strategyFields').disabled=!isAdmin;$('strategyPermission').hidden=isAdmin;
+  $('userManager').hidden=!isAdmin;
+  if(pathname==='/settings'&&isAdmin)await loadAccounts();
+  if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
+  if(pathname==='/users'&&isAdmin)await loadUsers();
+  await refresh();setInterval(refresh,5000);
+ }catch(err){toast(err.message)}
+}
+initialize();
+
+async function loadUsers(){
+ const users=await api('users');$('userRows').replaceChildren();$('usersCount').textContent=users.length+' usuários';
+ for(const u of users){
+  const tr=document.createElement('tr');cell(tr,u.username+(u.id===profile.id?' (você)':''));
+  const roleCell=document.createElement('td'),select=document.createElement('select');select.className='user-role';select.setAttribute('aria-label','Perfil de '+u.username);
+  select.append(new Option('Operador','operator'),new Option('Administrador','admin'));select.value=u.role;select.disabled=u.id===profile.id;roleCell.append(select);tr.append(roleCell);
+  cell(tr,u.active?'Ativo':'Desativado',u.active?'positive':'negative');cell(tr,date(u.created));
+  const actions=document.createElement('td'),wrap=document.createElement('div');wrap.className='user-actions';
+  const save=document.createElement('button');save.type='button';save.className='secondary compact';save.textContent='Salvar perfil';save.disabled=u.id===profile.id;
+  save.addEventListener('click',async()=>{save.disabled=true;try{await api('users/'+u.id,'PUT',{role:select.value,active:!!u.active});toast('Perfil atualizado.');await loadUsers()}catch(err){toast(err.message);save.disabled=false}});
+  const toggle=document.createElement('button');toggle.type='button';toggle.className='secondary compact';toggle.textContent=u.active?'Desativar':'Reativar';toggle.disabled=u.id===profile.id;
+  toggle.addEventListener('click',async()=>{toggle.disabled=true;try{await api('users/'+u.id,'PUT',{role:u.role,active:!u.active});toast(u.active?'Acesso desativado.':'Acesso reativado.');await loadUsers()}catch(err){toast(err.message);toggle.disabled=false}});
+  const reset=document.createElement('button');reset.type='button';reset.className='secondary compact';reset.textContent='Redefinir senha';reset.disabled=u.id===profile.id;
+  reset.addEventListener('click',()=>{$('resetUserForm').reset();$('resetUserForm').dataset.userId=u.id;$('resetUserTitle').textContent='Nova senha de '+u.username;$('resetUserCard').hidden=false;$('resetUserCard').scrollIntoView({behavior:'smooth',block:'center'});$('resetUserForm').elements.new_password.focus({preventScroll:true})});
+  wrap.append(save,toggle,reset);actions.append(wrap);tr.append(actions);$('userRows').append(tr);
+ }
+}
+$('createUserForm').addEventListener('submit',async e=>{
+ e.preventDefault();const data=Object.fromEntries(new FormData(e.target));if(data.password!==data.repeat_password){toast('As senhas não coincidem.');return}delete data.repeat_password;
+ const button=e.target.querySelector('button[type=submit]');button.disabled=true;
+ try{await api('users','POST',data);e.target.reset();toast('Usuário criado.');await loadUsers()}catch(err){toast(err.message)}finally{button.disabled=false}
+});
+$('resetUserForm').addEventListener('submit',async e=>{
+ e.preventDefault();const data=Object.fromEntries(new FormData(e.target));if(data.new_password!==data.repeat_password){toast('As senhas não coincidem.');return}delete data.repeat_password;
+ const button=e.target.querySelector('button[type=submit]');button.disabled=true;
+ try{await api('users/'+e.target.dataset.userId+'/password','PUT',data);e.target.reset();$('resetUserCard').hidden=true;toast('Senha redefinida e sessões anteriores encerradas.')}catch(err){toast(err.message)}finally{button.disabled=false}
+});
+$('cancelResetUser').addEventListener('click',()=>{$('resetUserForm').reset();$('resetUserCard').hidden=true});

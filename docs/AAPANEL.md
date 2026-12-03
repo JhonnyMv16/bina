@@ -133,6 +133,10 @@ Trocar para real mantém o motor parado. O início em real pede confirmação se
 
 Os alertas de entrada são enviados após confirmação da compra. A fila possui até cinco tentativas com intervalo crescente. Uma falha total de internet também impede o envio ao Telegram; uma queda da VPS não pode ser notificada por ela própria. Use monitoramento externo de disponibilidade se quiser detectar a máquina inteira fora do ar. Uma resposta perdida do Telegram pode causar duplicação de mensagem. Eventos que esgotaram tentativas permanecem como falha no histórico.
 
+## Usuários pelo dashboard
+
+Abra **Usuários e senhas** para trocar a própria senha. Com perfil de administrador, use **Criar novo usuário**, escolha Operador ou Administrador e defina a senha inicial. Na lista, há opções de redefinir senha, alterar perfil e desativar/reativar acessos. Senhas precisam ter pelo menos 16 caracteres. Todos acessam o mesmo robô e histórico; não há cadastro público.
+
 ## Recuperar senha
 
 A senha alterada no painel passa a ser a do banco; mudar `ADMIN_PASSWORD` no `.env` não substitui um usuário existente.

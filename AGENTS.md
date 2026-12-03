@@ -11,6 +11,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 - Manter exclusão de instância e um único worker; não escalar horizontalmente este motor.
 - Limites de risco, valores máximos, amostras/fechamento de velas e confirmação de início real são conferidos no backend.
 - Separar ordens, estatísticas, parâmetros e moeda entre contas. Não somar demo e real.
+- Gerenciamento de usuários, credenciais e parâmetros exige perfil `admin` no backend. `operator` controla o motor e altera apenas a própria senha. Preserve o último administrador ativo e revogue sessões ao alterar senha, perfil ou estado do acesso.
 - Tokens nunca retornam em GET/HTML/logs. Senhas usam hash com salt; sessões são revogáveis e armazenadas por hash.
 - App ID, ID de conta e PAT da Deriv são cadastrados/alterados exclusivamente pelo dashboard e lidos do banco. O instalador e as ferramentas não devem solicitar ou usar essas credenciais no `.env`.
 - Preservar `data/`, `app.key`, `.env` e banco em migrações/atualizações. Nunca versionar segredos ou backups.
