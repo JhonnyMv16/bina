@@ -49,6 +49,7 @@ function renderAnalytics(a){
  }
 }
 function renderStatus(s){
+ if($('derivAuthNotice'))$('derivAuthNotice').hidden=!s.auth_expired;
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
  $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
  $('mode').disabled=busy||s.running||s.unresolved>0||s.evaluating;
@@ -77,10 +78,56 @@ $('mode')?.addEventListener('change',async e=>{
  try{await api('mode','POST',{mode:e.target.value});loaded=false;operationsDirty=false;if($('assetsEditor'))await loadOperationEditor();await refresh()}catch(err){toast(err.message);if(state)$('mode').value=state.mode}
 });
 $('period')?.addEventListener('change',refresh);
-form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}data.min_payout/=100;data.allowed_hours=data.allowed_hours.split(',').map(x=>Number(x.trim()));try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){toast(err.message)}});
+form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){toast(err.message)}});
 $('backtest')?.addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;const body=new FormData(e.target);body.set('payout',Number(body.get('payout'))/100);try{report(await api('backtest','POST',body));toast('Avaliação concluída. É uma aproximação histórica.')}catch(err){toast(err.message)}finally{button.disabled=false}});
 for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']])$(id)?.addEventListener('submit',async e=>{e.preventDefault();try{await api('accounts/'+mode,'PUT',Object.fromEntries(new FormData(e.target)));e.target.elements.token.value='';await loadAccounts();toast('Conta salva. O robô permanece parado.');await refresh()}catch(err){toast(err.message)}});
-async function loadAccounts(){const accounts=await api('accounts');for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']]){const f=$(id),c=accounts[mode];f.elements.app_id.value=c.app_id||'';f.elements.account_id.value=c.account_id||'';$(mode+'Token').textContent=c.token_configured?'Token salvo e oculto. Deixe vazio para preservar.':'Nenhum token cadastrado.'}}
+async function loadAccounts(){
+ const accounts=await api('accounts');$('savedDerivAccounts').replaceChildren();
+ for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']]){
+  const f=$(id),c=accounts[mode],oauth=c.auth_type==='oauth';
+  f.elements.app_id.value=oauth?'':c.app_id||'';f.elements.account_id.value=c.account_id||'';
+  $(mode+'Token').textContent=oauth?'Conta vinculada por OAuth. Renove pelo botão OAuth acima.':c.token_configured?'PAT salvo e oculto. Deixe vazio para preservar.':'Nenhum PAT cadastrado.';
+  const box=document.createElement('article'),title=document.createElement('strong'),info=document.createElement('p');
+  title.textContent=mode==='demo'?'Demonstração':'Conta real';
+  info.textContent=c.token_configured?`${c.account_id} · ${c.currency||'moeda a consultar'} · ${oauth?'OAuth 2.0':'Token PAT'}`:'Nenhuma conta vinculada.';
+  box.append(title,info);
+  if(oauth){const expiry=document.createElement('p');expiry.textContent=!c.expires_at||c.expires_at*1000<=Date.now()?'Autorização expirada. Autorize novamente.':'Autorização válida até '+date(c.expires_at);box.append(expiry)}
+  $('savedDerivAccounts').append(box);
+ }
+}
+function renderDerivLink(data){
+ $('linkResults').hidden=!data.message&&!data.accounts.length;$('linkMessage').textContent=data.message||'';
+ $('derivAccountChoices').replaceChildren();
+ for(const account of data.accounts){
+  const box=document.createElement('article'),text=document.createElement('p'),button=document.createElement('button');
+  text.textContent=`${account.mode==='demo'?'Demonstração':'DINHEIRO REAL'} · ${account.account_id} · ${account.currency||'moeda a consultar'}`;
+  button.type='button';button.textContent=account.mode==='demo'?'Vincular conta demo':'Vincular conta real';
+  button.addEventListener('click',async()=>{
+   if(account.mode==='real'&&!window.confirm(`Vincular a conta REAL ${account.account_id}? Isso salva a autorização, sem iniciar entradas.`))return;
+   button.disabled=true;
+   try{await api('deriv/select','POST',{ticket:data.ticket,account_id:account.account_id,mode:account.mode});await loadAccounts();await refresh();toast('Conta vinculada. Abra Operações e clique em Conectar Deriv.')}catch(err){toast(err.message)}finally{button.disabled=false}
+  });
+  box.append(text,button);$('derivAccountChoices').append(box);
+ }
+}
+async function loadDerivLink(){
+ const data=await api('deriv/link'),f=$('oauthConfigForm');
+ const callback=window.location.origin+'/deriv/callback';
+ f.elements.client_id.value=data.config.client_id||'';f.elements.redirect_uri.value=data.config.redirect_uri||callback;
+ $('oauthCallbackHint').textContent='Cadastre exatamente esta URL: '+callback;
+ $('oauthAuthorize').disabled=!data.config.client_id;renderDerivLink(data);
+ if(window.location.search?.includes('deriv=failed'))toast(data.message||'Autorização não concluída ou expirada. Tente novamente no mesmo navegador.');
+}
+$('patLinkForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;
+ try{renderDerivLink(await api('deriv/pat','POST',Object.fromEntries(new FormData(e.target))));e.target.elements.token.value=''}catch(err){toast(err.message)}finally{button.disabled=false}
+});
+$('oauthConfigForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();try{await api('deriv/oauth','PUT',Object.fromEntries(new FormData(e.target)));await loadDerivLink();toast('OAuth configurado. Clique em Conectar com a Deriv para autorizar.')}catch(err){toast(err.message)}
+});
+$('oauthAuthorize')?.addEventListener('click',async e=>{
+ e.target.disabled=true;try{const data=await api('deriv/oauth/start','POST');window.location.assign(data.url)}catch(err){toast(err.message);e.target.disabled=false}
+});
 $('passwordForm')?.addEventListener('submit',async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));if(d.new_password!==d.repeat_password){toast('As senhas novas não coincidem.');return}delete d.repeat_password;try{await api('auth/password','PUT',d);window.location.assign('/login')}catch(err){toast(err.message)}});
 async function loadTelegram(fill){const c=await api('telegram');if(fill)for(const el of $('telegramForm').elements){if(!el.name||el.name==='token')continue;if(el.type==='checkbox')el.checked=c[el.name]??(el.name!=='enabled');else el.value=c[el.name]||''}$('telegramToken').textContent=c.token_configured?'Token salvo e oculto.':'Nenhum token cadastrado.';$('telegramStatus').textContent=c.last_error||`${c.queue} mensagens aguardando envio.`;$('telegramRows').replaceChildren();for(const n of c.recent){const tr=document.createElement('tr');cell(tr,date(n.created));cell(tr,n.category);cell(tr,({queued:'Na fila',sent:'Enviada',failed:'Falhou',cancelled:'Cancelada'})[n.status]||n.status);cell(tr,n.attempts);$('telegramRows').append(tr)}}
 $('telegramForm')?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of e.target.elements){if(el.name)data[el.name]=el.type==='checkbox'?el.checked:el.value}try{await api('telegram','PUT',data);e.target.elements.token.value='';await loadTelegram(true);toast('Configuração do Telegram salva.')}catch(err){toast(err.message)}});
@@ -95,7 +142,7 @@ async function initialize(){
   for(const el of document.querySelectorAll('[data-admin]'))el.hidden=!isAdmin;
   if($('operationsPermission'))$('operationsPermission').hidden=isAdmin;
   if($('limitsPermission'))$('limitsPermission').hidden=isAdmin;
-  if(pathname==='/settings'&&isAdmin)await loadAccounts();
+  if(pathname==='/settings'&&isAdmin){await loadAccounts();await loadDerivLink()}
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
   if(pathname==='/users'&&isAdmin)await loadUsers();
   if(pathname==='/strategies'&&isAdmin)await loadStrategies();

@@ -130,6 +130,7 @@ class Engine:
         async with self.gate:
             if self.evaluating:raise ValueError('Aguarde a avaliação histórica terminar antes de iniciar.')
             if not self.connected:raise ValueError('Conecte a conta selecionada primeiro.')
+            if getattr(self.broker,'auth_expired',False):raise ValueError('Autorização OAuth expirada. Autorize novamente em Contas Deriv.')
             if getattr(self.broker,'mode','demo')=='real' and not confirm_real:raise ValueError('Confirme explicitamente o início das operações em conta real.')
             rows=self.journal.unresolved()
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
@@ -183,6 +184,8 @@ class Engine:
                 await self.broker.balance();self.last_heartbeat=time.time();self.last_balance_at=self.last_heartbeat;self.journal.currency=self.broker.currency
                 self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')));self.journal.db.commit()
             await self.settle()
+            if self.running and getattr(self.broker,'auth_expired',False):
+                self.halt('Autorização OAuth expirada. Novas entradas paradas; renove em Contas Deriv.','connection');return
             limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled]
             eligible=[]
             for asset in assets:

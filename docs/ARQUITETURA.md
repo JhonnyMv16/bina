@@ -1,4 +1,4 @@
-# BINA 3.1 — contexto para desenvolvedores e IAs
+# BINA 3.2 — contexto para desenvolvedores e IAs
 
 ## Escopo e páginas
 
@@ -29,6 +29,7 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 | `app/python_strategy.py` | Metadados Python por AST e cliente do serviço isolado; nunca executa código importado |
 | `strategy_runner/` | Serviço sem credenciais/rede; subprocesso novo e limitado por cálculo Python |
 | `app/broker.py` | OTP REST, validação exata do modo e WebSocket oficial |
+| `app/deriv_auth.py` | Descoberta de contas PAT/OAuth, PKCE, state/cookie e seleção explícita |
 | `app/main.py` | Ciclo de vida, autenticação/autorizações, API e páginas |
 | `app/auth.py`, `app/integrations.py` | Usuários/sessões, criptografia e fila Telegram |
 | `app/strategy_examples/` | Arquivos base e contratos JSON/Python para IAs |
@@ -92,3 +93,11 @@ Backtest exige escolher um par cadastrado, captura sua versão/configuração/mo
 Heartbeat/reconexão e outbox Telegram continuam independentes: falha de alerta não reenvia compra; reconexão deixa o motor parado; contratos conhecidos continuam sendo conferidos. Fila tem deduplicação local e até cinco tentativas, sem garantia de entrega única pela rede. Sem internet/energia, não existe alerta imediato pela própria VPS.
 
 A instalação principal Docker publica só `127.0.0.1:18080`; runner usa apenas volume de socket compartilhado. Supervisor aceita JSON, mas Python importado exige provisionar o runner isolado. Não houve validação autenticada em conta real ou instalação na VPS do usuário. Confira `docs/VALIDACAO.md`.
+
+## Conexão PAT / OAuth 2.0 (3.2)
+
+Leia [CONEXAO_DERIV.md](CONEXAO_DERIV.md). `POST /api/deriv/pat` consulta contas por GET REST, com PAT e Deriv-App-ID. `PUT /api/deriv/oauth` guarda Client ID/redirect URI no banco. `POST /api/deriv/oauth/start` gera state e PKCE S256; solicita somente trade. `GET /deriv/callback` valida state de uso único, cookie curto HttpOnly/Lax e sessão admin original ainda ativa, troca o código no servidor e mantém token cifrado em memória por até dez minutos. Uma página de retorno sem credenciais limpa a query do histórico e navega no mesmo domínio antes de exigir a sessão principal Strict novamente. O escopo ASGI perde a query antes do access log; logs do proxy precisam excluir queries conforme guia.
+
+`GET /api/deriv/link` retorna somente configuração pública, contas normalizadas e ticket vinculado à sessão. `POST /api/deriv/select` exige esse ticket e seleção explícita da conta/modo retornados pela Deriv; salva autorização criptografada, sem trocar o modo escolhido, conectar ou iniciar compras. Fluxos são limitados, expiram e não sobrevivem ao reinício; credenciais já salvas sobrevivem. Erros externos não são refletidos nem logados com códigos/tokens. Conta demo/real não é inferida pelo prefixo, e OTP continua validando o caminho exato.
+
+Registros antigos sem auth_type continuam PAT. OAuth grava auth_type=oauth e expires_at derivado de expires_in; não envia Deriv-App-ID no REST e não tenta refresh token. Broker/engine bloqueiam propostas/compras/início após expirar; consultas de contratos continuam no socket existente enquanto o provedor permitir. Renovar exige ação manual e não retoma entradas. Com pendências, só a mesma conta/modo/aplicativo/método verificados podem receber credencial renovada, com motor parado; preserva intenções e bloqueio de compras incertas. Mudar conta/aplicativo/método exige liquidar/conferir tudo. Cadastro PAT manual conserva a exceção anterior de restauração de conta legada. PAT vazio nunca reaproveita um token OAuth como se fosse PAT.

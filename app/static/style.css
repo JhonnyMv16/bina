@@ -18,3 +18,5 @@ aside{padding:26px 18px;gap:20px}aside nav{margin-top:8px;gap:3px;overflow-y:aut
 
 /* Individual cycle limits and progress. */
 .asset-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.asset-config details label{max-width:none;display:block;margin:0}.asset-config details>label.check{display:flex;margin:15px 0 0}.analysis-card progress{display:block;margin:7px 0 14px}.analysis-card .notice{font-size:12px}.analysis-card .actions{margin-top:14px}@media(max-width:1000px){.asset-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.asset-grid{grid-template-columns:1fr}}
+/* Deriv account linking. */
+.link-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.link-choices article{border:1px solid var(--line);border-radius:10px;padding:18px;overflow-wrap:anywhere}#settingsPage p{line-height:1.7}#settingsPage input{max-width:100%}#settingsPage summary{cursor:pointer;font-weight:600}#settingsPage a{color:var(--accent)}@media(max-width:700px){.link-choices{grid-template-columns:1fr}}

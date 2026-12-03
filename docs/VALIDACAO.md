@@ -1,12 +1,12 @@
-# Validação BINA 3.1.0
+# Validação BINA 3.2.0
 
 Data: 03/12/2026.
 
 ## Escopo
 
-Suíte de 120 testes Python. Neste ambiente, 119 passaram e a integração por socket Unix é omitida exclusivamente porque o ambiente bloqueia criação de sockets; o workflow Linux do GitHub executa essa integração e os testes dos containers. Consulte Actions para o resultado final da publicação.
+Suíte de 132 testes Python. Neste ambiente, 131 passaram e a integração por socket Unix é omitida exclusivamente porque o ambiente bloqueia criação de sockets; o workflow Linux do GitHub executa essa integração e os testes dos containers. Consulte Actions para o resultado final da publicação.
 
-Verificadas sintaxe Python, JavaScript (app, login e operações), scripts bash, estrutura HTML (IDs únicos e referências existentes), navegação/perfis e links de documentação. O smoke test de UI usa DOM/API simulados para 22 combinações de página/perfil: separação do dashboard, permissões, limite de cinco linhas, estratégia explícita sem default em linhas novas e serialização do plano com conta/modo esperados. Isso não é inspeção visual em navegador.
+Verificadas sintaxe Python, JavaScript (app, login e operações), scripts bash, estrutura HTML (IDs únicos e referências existentes), navegação/perfis e links de documentação. O smoke test de UI usa DOM/API simulados para 22 combinações de página/perfil: separação do dashboard, permissões, limite de cinco linhas, estratégia explícita sem default em linhas novas e serialização do plano com conta/modo esperados. Também verifica busca/seleção PAT, configuração/redirecionamento OAuth, limpeza do retorno e submissão da capacidade da conta. Isso não é inspeção visual em navegador.
 
 ## Execução e persistência
 
@@ -33,3 +33,9 @@ A estratégia escolhida precisa ser validada em demo na instalação final, incl
 ## Preservação da instalação
 
 Porta web 18080 e bloco Apache permanecem iguais. App ID/PAT/conta são configurados exclusivamente no painel/banco; arquivos `.env`, dados e chave não são sobrescritos pelo update. O runner não abre porta e não recebe esses dados. Uma atualização reinicia o motor parado. Contas demo/real e planos continuam separados; não existe mais seleção global de estratégia por modo.
+
+## PAT e OAuth 2.0
+
+Provedor simulado testa cabeçalhos PAT/OAuth, normalização por lista permitida, modo ausente/ambíguo, conta duplicada, erros sem exposição de resposta, PKCE, state/cookie de uso único, expiração do fluxo, recusa de autorização e revogação da sessão. Testes de API verificam administração/CSRF, isolamento entre sessões, seleção explícita, persistência cifrada e expiração OAuth, sem troca/início automático de conta. Renovação com pendências só aceita mesma conta/modo/aplicativo/método; preserva pendências e não inicia motor. OTP OAuth continua validando caminho demo/real exato. Token expirado bloqueia novas ordens/início e preserva consultas de contratos existentes enquanto conectados. Configuração manual anterior e atualização de dados continuam cobertas.
+
+A correção do formulário de capacidade remove conversões de campos que agora pertencem às operações individuais; o smoke test submete o formulário e confere seus dois campos numéricos e contexto conta/modo. Nenhum teste autentica na Deriv de verdade, recebe consentimento real ou envia ordens. O aplicativo OAuth ainda precisa ser cadastrado/permitido pela Deriv e testado em demo no domínio final.

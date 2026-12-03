@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import time
 from urllib.parse import urlsplit, parse_qs
 import httpx
 from websockets.asyncio.client import connect
@@ -29,8 +30,9 @@ def account_url(url: str,mode: str) -> str:
 
 
 class Deriv:
-    def __init__(self, app_id='', token='', account='',mode='demo'):
+    def __init__(self, app_id='', token='', account='',mode='demo', *, auth_type='pat', expires_at=None):
         self.app_id, self.token, self.account = app_id, token, account
+        self.auth_type, self.expires_at = auth_type, expires_at
         self.ws = None
         self.authenticated_demo = False
         self.authenticated = False
@@ -44,15 +46,27 @@ class Deriv:
     def configured(self):
         return bool(self.app_id and self.token and self.account)
 
+    @property
+    def auth_expired(self):
+        return self.auth_type=='oauth' and (not self.expires_at or time.time()>=self.expires_at)
+
+    def check_authorization(self):
+        if self.auth_expired:
+            raise BrokerError('Autorização OAuth expirada. Abra Contas Deriv e autorize novamente. Novas compras bloqueadas.')
+
     async def open(self):
         await self.close()
+        self.check_authorization()
         if not self.configured or not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', self.account):
             raise BrokerError('Abra Contas e segurança no dashboard e cadastre o App ID da Deriv, o ID da conta e o token PAT para a conta selecionada.')
         try:
             async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-                r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp',
-                    headers={'Authorization': 'Bearer '+self.token, 'Deriv-App-ID': self.app_id})
+                headers={'Authorization':'Bearer '+self.token}
+                if self.auth_type=='pat':headers['Deriv-App-ID']=self.app_id
+                r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp', headers=headers)
                 if r.status_code != 200:
+                    if self.auth_type=='oauth' and r.status_code==401:
+                        raise BrokerError('Autorização OAuth recusada ou expirada. Autorize novamente em Contas Deriv.')
                     raise BrokerError(f'Autenticação Deriv recusada (HTTP {r.status_code}). Confira no dashboard o App ID, o token e a conta selecionada.')
                 url = account_url(r.json()['data']['url'],self.mode)
             self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, max_size=2**22)
@@ -76,6 +90,7 @@ class Deriv:
         if not self.ws or not self.authenticated:
             raise BrokerError('Conta desconectada.')
         async with self.lock:
+            if 'proposal' in payload or 'buy' in payload:self.check_authorization()
             return await self._request(self.ws, payload)
 
     async def _request(self, ws, payload):
@@ -104,11 +119,13 @@ class Deriv:
         return [Candle.model_validate(c) for c in data.get('candles', [])]
 
     async def proposal(self, config, direction):
+        self.check_authorization()
         return (await self.rpc(dict(proposal=1, amount=config.stake, basis='stake',
             contract_type=direction, currency=self.currency, duration=config.duration_minutes,
             duration_unit='m', underlying_symbol=config.symbol)))['proposal']
 
     async def buy(self, proposal_id, stake):
+        self.check_authorization()
         if not self.authenticated:
             raise BrokerError('A conta selecionada deve estar conectada antes da compra.')
         return (await self.rpc({'buy': str(proposal_id), 'price': stake}))['buy']

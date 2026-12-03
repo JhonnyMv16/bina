@@ -24,6 +24,7 @@ from .strategies import Strategy,MAX_BYTES
 from .python_strategy import PythonStrategy
 from .operations import OperationPlan,LimitsInput
 from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
+from .deriv_auth import DerivLink,PATInput,OAuthInput,SelectionInput,discover_accounts,CALLBACK,FLOW_COOKIE
 
 ROOT=Path(__file__).parent
 DATA=Path(os.getenv('DATA_DIR','data'))
@@ -45,7 +46,8 @@ async def administrator(user=Depends(authenticated)):
 
 def make_broker(journal,vault,mode):
     c=journal.integration('account_'+mode,{})
-    broker=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),mode)
+    broker=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),mode,
+                 auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
     journal.mode=mode;journal.account=broker.account;journal.currency=c.get('currency','')
     return broker
 
@@ -62,6 +64,7 @@ async def lifespan(app):
     broker=make_broker(journal,vault,mode)
     app.state.vault=vault
     app.state.auth=Auth(journal)
+    app.state.deriv_link=DerivLink(journal,vault,app.state.auth)
     app.state.telegram=Telegram(journal,vault)
     app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL','')),app.state.telegram)
     journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
@@ -81,6 +84,9 @@ app=FastAPI(title='BINA · Robô Deriv',lifespan=lifespan,docs_url=None,redoc_ur
 
 @app.middleware('http')
 async def protect(request:Request,call_next):
+    if request.url.path==CALLBACK:
+        request.state.oauth_params=dict(request.query_params)
+        request.scope['query_string']=b''  # prevent authorization codes in ASGI access logs
     if request.method in {'POST','PUT','DELETE','PATCH'} and request.headers.get('X-Robot-Request')!='1':
         return JSONResponse({'detail':'Requisição inválida.'},status_code=403)
     try: length=int(request.headers.get('content-length','0') or '0')
@@ -89,6 +95,7 @@ async def protect(request:Request,call_next):
     response=await call_next(request)
     response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'same-origin',
       'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'"})
+    if request.url.path==CALLBACK:response.headers['Referrer-Policy']='no-referrer'
     if secure_cookie():response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
 
@@ -106,7 +113,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.1.0'}
+async def health():return {'ok':True,'version':'3.2.0'}
 
 
 @app.get('/login')
@@ -201,7 +208,8 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='3.1.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.2.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+        auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -224,7 +232,9 @@ async def account_save(mode:Literal['demo','real'],data:AccountInput):
         # Restore an unconfigured legacy account to inspect its existing orders, without switching it.
         restoring=bool(pending) and not old and not e.broker.configured and e.broker.mode==mode and all(
             row['account']==data.account_id and row['mode']==mode for row in pending)
-        if e.running or (pending and not restoring):raise ValueError('Pare o robô e liquide as operações antes de alterar contas.')
+        if e.running or e.evaluating or (pending and not restoring):raise ValueError('Pare o robô, aguarde avaliações e liquide as operações antes de alterar contas.')
+        if old.get('auth_type')=='oauth' and not data.token:
+            raise ValueError('Esta conta usa OAuth. Autorize novamente ou informe um PAT novo e o App ID do aplicativo PAT para trocar o método.')
         changed=old.get('app_id')!=data.app_id or old.get('account_id')!=data.account_id
         if not data.token and (changed or not old.get('token_encrypted')):raise ValueError('Informe o token ao configurar ou trocar uma conta.')
         value=dict(app_id=data.app_id,account_id=data.account_id,token_encrypted=app.state.vault.encrypt(data.token) if data.token else old['token_encrypted'])
@@ -236,6 +246,94 @@ async def account_save(mode:Literal['demo','real'],data:AccountInput):
             e.reason='Conta salva. Clique em Conectar Deriv.'
         j.log(f'Configuração da conta {mode} atualizada. Token protegido e oculto no painel.')
     return {'ok':True}
+
+
+def link_owner(request):
+    return app.state.auth.digest(request.cookies.get(COOKIE,''))
+
+
+def require_link_idle(allow_pending=False):
+    e=app.state.engine
+    if e.running or e.evaluating or (e.journal.unresolved() and not allow_pending):
+        raise ValueError('Pare o robô, aguarde avaliações e liquide/confira as operações antes de vincular uma conta.')
+
+
+@app.get('/api/deriv/link',dependencies=[Depends(administrator)])
+async def link_status(request:Request):
+    return app.state.deriv_link.public(link_owner(request))
+
+
+@app.post('/api/deriv/pat',dependencies=[Depends(administrator)])
+async def link_pat(data:PATInput,request:Request):
+    e=app.state.engine
+    async with e.gate:
+        require_link_idle(allow_pending=True)
+        rows=await discover_accounts(data.token,data.app_id)
+        owner=link_owner(request)
+        app.state.deriv_link.clear_owner(owner)
+        return app.state.deriv_link.stage(owner,data.token,data.app_id,'pat',rows)
+
+
+@app.put('/api/deriv/oauth',dependencies=[Depends(administrator)])
+async def oauth_config(data:OAuthInput):
+    async with app.state.engine.gate:
+        require_link_idle()
+        app.state.engine.journal.save_integration('deriv_oauth',data.model_dump())
+        app.state.deriv_link.flows.clear();app.state.deriv_link.stages.clear()
+    return {'ok':True}
+
+
+@app.post('/api/deriv/oauth/start',dependencies=[Depends(administrator)])
+async def oauth_start(request:Request):
+    from urllib.parse import urlsplit
+    async with app.state.engine.gate:
+        require_link_idle(allow_pending=True)
+        config=app.state.engine.journal.integration('deriv_oauth',{})
+        p=urlsplit(config.get('redirect_uri',''))
+        if p.netloc.lower()!=request.headers.get('host','').lower() or (p.scheme!='https' and secure_cookie()):
+            raise ValueError('A URL de retorno deve usar o domínio deste BINA com HTTPS. Salve a URL indicada na página.')
+        url,browser=app.state.deriv_link.begin(link_owner(request))
+    response=JSONResponse({'url':url})
+    response.set_cookie(FLOW_COOKIE,browser,httponly=True,secure=secure_cookie(),samesite='lax',max_age=600,path=CALLBACK)
+    return response
+
+
+@app.get(CALLBACK)
+async def oauth_callback(request:Request):
+    # Main session stays SameSite=Strict. A separate Lax, short-lived cookie binds
+    # this cross-site callback to the browser; final save requires the original admin session.
+    ok=await app.state.deriv_link.complete(request.state.oauth_params,request.cookies.get(FLOW_COOKIE,''))
+    # A new same-origin document is needed before navigating to /settings:
+    # a cross-site HTTP redirect chain may keep the Strict session withheld.
+    target='/settings?deriv='+('authorized' if ok else 'failed')
+    response=HTMLResponse('<!doctype html><html lang="pt-BR"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Retorno Deriv · BINA</title><script src="/static/deriv-return.js" defer></script>'
+        '<p>Autorização processada. <a id="derivReturn" href="'+target+'">Voltar ao BINA</a></p></html>')
+    response.delete_cookie(FLOW_COOKIE,path=CALLBACK)
+    return response
+
+
+@app.post('/api/deriv/select',dependencies=[Depends(administrator)])
+async def link_select(data:SelectionInput,request:Request):
+    e=app.state.engine;j=e.journal
+    async with e.gate:
+        require_link_idle(allow_pending=True)
+        value=app.state.deriv_link.selection(link_owner(request),data)
+        pending=j.unresolved()
+        old=j.integration('account_'+data.mode,{})
+        renewal=(old.get('account_id')==value['account_id'] and old.get('app_id')==value['app_id']
+                 and old.get('auth_type','pat')==value['auth_type'] and e.broker.mode==data.mode and e.broker.account==value['account_id']
+                 and all(row['account']==value['account_id'] and row['mode']==data.mode for row in pending))
+        if pending and not renewal:
+            raise ValueError('Há operações pendentes. Apenas renovar a autorização da mesma conta e aplicativo é permitido; não troque de conta.')
+        j.save_integration('account_'+data.mode,value)
+        if data.mode==e.broker.mode:
+            await e.broker.close();e.broker=make_broker(j,app.state.vault,data.mode)
+            e.reconnect_needed=False;e.reset_analysis();e.last_balance_at=None
+            e.reason='Conta vinculada. Abra Operações e clique em Conectar Deriv.'
+        j.log(f'Conta {data.mode} vinculada pelo painel. Credencial protegida; motor permanece parado.')
+    return {'ok':True,'mode':data.mode,'account_id':value['account_id']}
 
 
 class ModeInput(BaseModel):

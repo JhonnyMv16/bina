@@ -13,7 +13,7 @@ Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Ope
 - Dashboard dedicado ao desempenho, com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
 - Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
 - Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
-- Cadastro de credenciais Deriv no painel, tokens criptografados, alternância de conta e confirmação explícita antes de iniciar em real.
+- Conexão Deriv pelo painel com PAT ou OAuth 2.0/PKCE, busca de contas, tokens criptografados, aviso de expiração e confirmação explícita antes de iniciar em real.
 - Biblioteca de scripts JSON: validação, cadastro de versões, download e associação por par em Operações.
 - Até cinco pares, com estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Meta de lucro, perda máxima líquida, número de entradas e perdas seguidas individuais por ciclo de cada par.
@@ -93,7 +93,7 @@ O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cada
 ## Primeira configuração
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
-2. Em **Contas Deriv**, salve App ID novo, ID da conta demo e Personal Access Token da API nova da Deriv, com escopo `trade`. Sem permissão para saques.
+2. Em **Contas Deriv**, escolha **Token PAT** ou **OAuth 2.0**, busque/autorize e vincule a conta demo. Veja [conexão com a Deriv](docs/CONEXAO_DERIV.md). A permissão necessária é `trade`, sem pagamentos/saques.
 3. Abra **Operações**, cadastre os pares e suas estratégias e confira os limites individuais de cada par e a **Capacidade da conta**. Conecte a Deriv e confirme saldo, moeda e plano antes de iniciar.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
@@ -188,6 +188,7 @@ Ao ativar o filtro, a fonte é consultada durante a análise, no máximo uma vez
 
 ## Documentação
 
+- [Conexão Deriv com Token PAT ou OAuth 2.0](docs/CONEXAO_DERIV.md)
 - [Instalação e operação no aaPanel](docs/AAPANEL.md)
 - [Arquitetura para desenvolvedores e IAs](docs/ARQUITETURA.md)
 - [Instruções para agentes de IA](AGENTS.md)

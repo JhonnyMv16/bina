@@ -57,11 +57,15 @@ async def main():
         return
     j=Journal(str(data_dir/'robot.sqlite3'));vault=Vault(data_dir)
     c=j.integration('account_'+args.mode,{})
-    b=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),args.mode)
+    b=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),args.mode,
+            auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
     if not b.app_id or not b.token:raise SystemExit('Cadastre App ID, ID da conta e token em Contas e segurança no dashboard.')
     if args.command=='accounts':
+        b.check_authorization()
         async with httpx.AsyncClient(timeout=15,follow_redirects=False) as client:
-            r=await client.get(REST+'/trading/v1/options/accounts',headers={'Authorization':'Bearer '+b.token,'Deriv-App-ID':b.app_id})
+            headers={'Authorization':'Bearer '+b.token}
+            if b.auth_type=='pat':headers['Deriv-App-ID']=b.app_id
+            r=await client.get(REST+'/trading/v1/options/accounts',headers=headers)
             if r.status_code!=200:raise SystemExit(f'Consulta recusada: HTTP {r.status_code}.')
             data=r.json().get('data',[]);rows=data if isinstance(data,list) else data.get('accounts',[])
             for row in rows:print({k:row[k] for k in ['account_id','id','account_type','currency','is_virtual'] if k in row})
