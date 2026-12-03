@@ -42,3 +42,9 @@ Cada área tem URL e documento próprios, com layout comum em `app/templates/lay
 ## Organização
 
 Backend FastAPI em `app/`; templates de páginas em `app/templates/`, JavaScript/CSS sem framework em `app/static/`; scripts de aaPanel em `deploy/`; testes em `tests/`; documentação em `docs/`. O projeto usa SQLite, não requer MySQL. Para instalação, o ponto de entrada ASGI é `app.main:app`. Não use servidor WSGI.
+
+## Operações individuais (3.3)
+
+A UI não usa start/stop globais. Estado de execução por par (`active_symbols`) é somente de memória, separado de ciclos e enabled. Parar/iniciar não redefine orçamento. Adicionar nunca liga uma moeda automaticamente. POST/PUT/DELETE de asset são administrativos e permitem outros pares ativos/contratos confirmados de outros pares; exigem alvo parado e sem contrato, sem avaliação/compra incerta e contexto conta/modo correto. Estratégias/limites globais e troca de credenciais mantêm suas guardas anteriores. Início por par revalida conta, confirmação real, limites e catálogo; conexão prévia não compra. Gerações de parada cancelam inícios em andamento. Nunca transforme reconexão/reinício em retomada automática.
+
+Calendário em `app/economic_calendar.py`: fonte pública semanal Forex Factory por padrão na aplicação, cache de 1 h persistente e HTTP limitado; CALENDAR_URL personalizado tem precedência. GET /api/calendar e filtros de pares podem atualizar sob lock. Testes devem simular o provedor; não baixar feed real por padrão ao iniciar o lifespan nos testes. Fonte ausente/errada/vencida bloqueia entradas quando filtro está ativado; não fabricar eventos nem chamar dados programados de resultado publicado.

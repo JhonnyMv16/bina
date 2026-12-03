@@ -52,7 +52,8 @@ function renderStatus(s){
  if($('derivAuthNotice'))$('derivAuthNotice').hidden=!s.auth_expired;
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
  $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
- $('mode').disabled=busy||s.running||s.unresolved>0||s.evaluating;
+ $('mode').disabled=busy||s.unresolved>0||s.evaluating;
+ if($('accountModeHint'))$('accountModeHint').textContent=s.unresolved>0?'Troca de conta bloqueada até liquidar/conferir os contratos abertos.':s.running?'Ao trocar de conta, você deverá confirmar a parada das análises atuais.':s.available_modes&&!s.available_modes.real?'Conta real ainda não vinculada ao BINA. Autorize no OAuth e selecione uma conta real retornada pela Deriv.':'Demo e real têm contas, limites e histórico separados.';
  if($('balance')){$('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda ainda não consultada'}
  if($('balanceAge'))$('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
  const locked=s.running||s.evaluating||s.unresolved>0;
@@ -65,7 +66,7 @@ function renderStatus(s){
 }
 async function refresh(){
  if(refreshing)return;refreshing=true;
- try{const s=await api('status');renderStatus(s);if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}if(pathname==='/telegram')await loadTelegram(false)}catch(e){toast(e.message)}finally{refreshing=false}
+ try{const s=await api('status');renderStatus(s);if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'))}catch(e){toast(e.message)}finally{refreshing=false}
 }
 async function action(name){
  if(busy)return;
@@ -74,8 +75,12 @@ async function action(name){
 }
 for(const name of ['connect','start','stop'])$(name)?.addEventListener('click',()=>action(name));
 $('mode')?.addEventListener('change',async e=>{
+ if(state?.available_modes&&!state.available_modes[e.target.value]){toast('Esta conta ainda não foi vinculada ao BINA. Abra Contas Deriv e selecione uma conta real/demo retornada pelo OAuth.');e.target.value=state.mode;return}
  if(operationsDirty&&!window.confirm('Descartar alterações não salvas dos pares para trocar a conta?')){e.target.value=state.mode;return}
- try{await api('mode','POST',{mode:e.target.value});loaded=false;operationsDirty=false;if($('assetsEditor'))await loadOperationEditor();await refresh()}catch(err){toast(err.message);if(state)$('mode').value=state.mode}
+ try{
+  if(state?.running){if(!window.confirm('Parar as análises atuais para trocar de conta? Nenhuma análise será iniciada na outra conta automaticamente.')){e.target.value=state.mode;return}await api('stop','POST')}
+  await api('mode','POST',{mode:e.target.value});loaded=false;operationsDirty=false;if($('assetsEditor'))await loadOperationEditor();await refresh()
+ }catch(err){toast(err.message);if(state)$('mode').value=state.mode;await refresh()}
 });
 $('period')?.addEventListener('change',refresh);
 form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){toast(err.message)}});
@@ -98,6 +103,7 @@ async function loadAccounts(){
 function renderDerivLink(data){
  $('linkResults').hidden=!data.message&&!data.accounts.length;$('linkMessage').textContent=data.message||'';
  $('derivAccountChoices').replaceChildren();
+ if(data.accounts.length&&!data.accounts.some(a=>a.mode==='real'))$('linkMessage').textContent+=' A Deriv não retornou conta real de opções nesta autorização. Confira no site dela se esse produto está habilitado; o BINA não ativa uma conta real.';
  for(const account of data.accounts){
   const box=document.createElement('article'),text=document.createElement('p'),button=document.createElement('button');
   text.textContent=`${account.mode==='demo'?'Demonstração':'DINHEIRO REAL'} · ${account.account_id} · ${account.currency||'moeda a consultar'}`;
@@ -105,7 +111,7 @@ function renderDerivLink(data){
   button.addEventListener('click',async()=>{
    if(account.mode==='real'&&!window.confirm(`Vincular a conta REAL ${account.account_id}? Isso salva a autorização, sem iniciar entradas.`))return;
    button.disabled=true;
-   try{await api('deriv/select','POST',{ticket:data.ticket,account_id:account.account_id,mode:account.mode});await loadAccounts();await refresh();toast('Conta vinculada. Abra Operações e clique em Conectar Deriv.')}catch(err){toast(err.message)}finally{button.disabled=false}
+   try{await api('deriv/select','POST',{ticket:data.ticket,account_id:account.account_id,mode:account.mode});await loadAccounts();await refresh();toast('Conta vinculada. Abra Operações e use Iniciar na moeda desejada.')}catch(err){toast(err.message)}finally{button.disabled=false}
   });
   box.append(text,button);$('derivAccountChoices').append(box);
  }

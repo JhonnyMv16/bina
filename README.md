@@ -15,7 +15,7 @@ Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Ope
 - Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
 - Conexão Deriv pelo painel com PAT ou OAuth 2.0/PKCE, busca de contas, tokens criptografados, aviso de expiração e confirmação explícita antes de iniciar em real.
 - Biblioteca de scripts JSON: validação, cadastro de versões, download e associação por par em Operações.
-- Até cinco pares, com estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
+- Até cinco pares, com início/parada individual, formulário limpo após salvar, estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Meta de lucro, perda máxima líquida, número de entradas e perdas seguidas individuais por ciclo de cada par.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
 - Reconexão automática, sem retomar compras sozinha. Monitoramento de saldo/conexão também com o motor parado.
@@ -94,7 +94,7 @@ O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cada
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
 2. Em **Contas Deriv**, escolha **Token PAT** ou **OAuth 2.0**, busque/autorize e vincule a conta demo. Veja [conexão com a Deriv](docs/CONEXAO_DERIV.md). A permissão necessária é `trade`, sem pagamentos/saques.
-3. Abra **Operações**, cadastre os pares e suas estratégias e confira os limites individuais de cada par e a **Capacidade da conta**. Conecte a Deriv e confirme saldo, moeda e plano antes de iniciar.
+3. Abra **Operações**, cadastre os pares e suas estratégias e confira os limites individuais de cada par e a **Capacidade da conta**. Inicie individualmente a moeda desejada; a conexão é automática. Confira saldo, moeda e limites em demo.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
@@ -133,21 +133,21 @@ Senhas exigem pelo menos 16 caracteres. Alterar senha, redefinir acesso ou mudar
 
 O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não houver amostra mínima positiva, nenhum horário é anunciado como melhor. Os limites do dia usam o fuso `America/Bahia`. Operações de fora deste robô não entram nessas estatísticas; use contas dedicadas. Saldos antigos continuam identificados pelo horário da última consulta quando a conexão cai.
 
-## Operações: até cinco pares, estratégias próprias
+## Operações por moeda: até cinco pares
 
-Em **Operações**, adicione até cinco pares e escolha explicitamente uma estratégia para cada um. Defina valor da entrada, vencimento e se o par está ativo. Use **Carregar pares da Deriv** para obter os códigos oficiais (por exemplo, **frxEURUSD** para EUR/USD). Aliases reconhecidos são corrigidos no rascunho; salve antes de iniciar. O backend valida os pares antes de ligar o motor e uma recusa InvalidSymbol não é tratada como queda de conexão. O botão Conectar fica oculto quando a conta já está conectada. O dashboard contém somente desempenho; controles, análises por par e contratos em aberto ficam em Operações. A biblioteca não escolhe mais uma estratégia padrão por modo.
+A página tem **um formulário de cadastro** e, abaixo, uma lista de moedas salvas. As moedas são carregadas automaticamente da Deriv em uma seleção: você escolhe EUR/USD, GBP/USD etc., sem escrever códigos. Escolha explicitamente uma estratégia e configure entrada, vencimento, meta, perda máxima e os demais limites. Ao salvar, o formulário limpa e a moeda aparece na lista, parada.
 
-Em cada linha de **Operações**, configure **Meta de lucro deste par** e **Perda máxima líquida deste par**. Os valores usam o resultado líquido realizado (contratos liquidados) do ciclo daquele par. O resultado de EUR/USD não é somado ao de GBP/USD para decidir sua parada. Quantidade de entradas, perdas seguidas, pagamento mínimo, intervalo, horários e calendário também são individuais.
+Cada moeda possui **Iniciar análise e entradas**, **Parar este par** e, para administradores, **Editar/Remover**. Ao iniciar uma moeda, o BINA conecta a conta selecionada se necessário e analisa apenas aquele par. Em real exige confirmação explícita. Não há mais botões globais de análise/parada nessa página. As APIs antigas continuam para compatibilidade, mas a interface usa controles individuais.
 
-Ao atingir a meta ou a perda máxima, novas entradas param **só naquele par**, com motivo e progresso visíveis. O bloqueio é persistido no banco e não desaparece ao reiniciar, trocar de conta, editar a configuração ou virar o dia. Se todos os pares habilitados estiverem encerrados, o motor para. Contratos abertos continuam até a liquidação.
+Você pode cadastrar outra moeda enquanto as anteriores analisam. Pode editar um par parado mesmo com outros ativos, desde que ele não tenha contrato pendente. **Parar e editar** interrompe só o par escolhido. Contratos já comprados continuam sendo acompanhados. Uma compra sem confirmação bloqueia alterações/inícios na instalação até conferência. Limite: cinco moedas cadastradas, um contrato por moeda e até cinco no total, sujeito à capacidade da conta.
 
-Um administrador usa **Novo ciclo** no par para zerar seus contadores operacionais, preservando todo o histórico anterior. Se o motor estiver ativo, esse par poderá voltar a entrar; se estiver parado, continua parado. Novo ciclo exige que o par não tenha contrato pendente, não haja compra incerta na instalação e não haja avaliação em andamento. Em real exige confirmação explícita. Operadores podem **Parar este par**, mas não reiniciar o orçamento financeiro.
+Parar/iniciar análise não zera resultado, número de entradas, perdas seguidas nem orçamento. Esses valores pertencem ao **ciclo persistente de cada par**, separado por conta/modo/moeda. Meta ou perda atingida encerra novas entradas somente daquele par. Edição, reinício, meia-noite, remoção/reinclusão e troca de conta não liberam um ciclo encerrado. Se necessário, um administrador confirma **Novo ciclo** na moeda: preserva o histórico, redefine seus contadores e exige iniciar aquela moeda novamente pela interface.
 
-A próxima entrada só é autorizada se `resultado líquido do ciclo − valor aberto do par − próxima entrada ≥ −perda máxima`. Se a margem restante for menor que a entrada fixa, o ciclo pode parar antes do valor exato, com motivo **Margem de perda insuficiente**. Metas podem ser ultrapassadas pelo lucro da última liquidação; não se trata de venda antecipada ou trava no lucro flutuante.
+A próxima entrada exige `resultado líquido do ciclo − valor aberto do par − próxima entrada ≥ −perda máxima`. Se a margem restante for menor que a entrada fixa, o ciclo pode parar antes do valor exato, com motivo **Margem de perda insuficiente**. A meta pode ser ultrapassada pela última liquidação. **Capacidade da conta** controla somente quantidade e soma de entradas em aberto; não substitui metas/perdas individuais. Compras são sequenciais em um único motor, sem envio atômico simultâneo.
 
-**Capacidade da conta** controla apenas quantidade de contratos simultâneos (1–5) e soma de entradas em aberto. Não existe meta/perda máxima global interrompendo outros pares. Compra incerta continua bloqueando todas as novas entradas. Compras são enviadas em sequência por um único motor; os contratos podem permanecer abertos juntos, sem envio atômico no mesmo instante.
+Na troca de conta, o painel informa se a conta real ainda não foi vinculada. Se houver análises ativas e nenhum contrato pendente, pede confirmação para pará-las antes de trocar. Contratos abertos/incertos bloqueiam a troca. O BINA não ativa uma conta na Deriv: o provedor precisa retornar uma conta real de opções no OAuth e autorizar esse produto. Selecionar conta não inicia compras.
 
-Na atualização, limites antes compartilhados são copiados para os pares existentes uma única vez, sem sobrescrever limites individuais já salvos. Os ciclos novos contam as próximas operações; contratos antigos ainda abertos são vinculados ao ciclo para sua liquidação, mas o histórico já liquidado não é reaproveitado como resultado do novo ciclo. Planos e histórico de demo/real permanecem separados, e a capacidade anterior é preservada. O robô reinicia parado.
+Na atualização, dados, planos, limites, histórico, usuários e chave são preservados. O motor reinicia parado. A lista de moedas em análise é temporária e nunca é retomada automaticamente após falha, reconexão ou reinício.
 
 ## Adicionar estratégias JSON ou Python
 
@@ -174,17 +174,21 @@ A avaliação CSV exige `epoch,open,high,low,close`, entre 200 e 100.000 velas c
 
 **Limitações do backtest:** OHLC não reproduz ticks, execução, recusas, atrasos ou pagamentos variáveis. O pagamento é fixo informado pelo usuário, empate devolve entrada, e os limites do ciclo/filtro de notícias não são aplicados nesse modelo. Não é uma reprodução exata do robô conectado. Reutilizar o mesmo trecho para ajustar regras invalida a ideia de amostra independente. O intervalo de Wilson exibido é apenas descritivo e não comprova lucro futuro.
 
-## Calendário externo
+## Calendário econômico automático
 
-O sistema não vem com um provedor de notícias contratado. A variável `CALENDAR_URL` aceita uma fonte HTTPS normalizada:
+**Mercado e calendário** consulta automaticamente a exportação semanal pública do [Forex Factory](https://www.forexfactory.com/calendar), sem chave. Mostra eventos programados de impacto alto/médio, moeda, horário na Bahia, previsão e valor anterior. Não é confirmação do resultado publicado nem interpretação de notícias. A lista é independente de iniciar o robô ou ativar o filtro de um par.
+
+A consulta é feita no servidor ao abrir/acompanhar a página ou quando um par usa o filtro. Cache de uma hora compartilhado e persistido no banco limita requisições, inclusive após reiniciar; respostas e datas são validadas. Não há garantia de disponibilidade ou atualização contínua do provedor. Em erro, bloqueio do provedor, resposta inválida ou cache vencido, o painel avisa e **pares com filtro ativado ficam sem novas entradas**. O BINA não inventa eventos quando a fonte está indisponível.
+
+Com o filtro ativado, um evento bloqueia 15 minutos antes e depois apenas os pares que contêm a moeda afetada. O calendário de moedas não é aplicado automaticamente a índices sintéticos. Horários de eventos podem mudar; confira a fonte. O filtro não prevê alta/baixa.
+
+Instalações com `CALENDAR_URL` HTTPS continuam usando sua fonte JSON normalizada no lugar da automática:
 
 ```json
 {"updated_at":1796304000,"events":[{"title":"Evento de exemplo","at":1796307600,"symbols":["frxEURUSD"]}]}
 ```
 
-Substitua os horários de exemplo por epochs atuais, em segundos UTC. `updated_at` deve ter no máximo seis horas de atraso; eventos com `symbols: []` afetam todos os ativos. O adaptador do seu provedor deve selecionar eventos relevantes e mapear os símbolos. Não presuma que índices sintéticos seguem notícias econômicas.
-
-Ao ativar o filtro, a fonte é consultada durante a análise, no máximo uma vez por minuto. Fonte inválida ou indisponível bloqueia novas entradas. Cada evento bloqueia 15 minutos antes e depois. Não há interpretação automática de manchetes nem previsão direcional por IA.
+A fonte personalizada precisa fornecer epochs UTC atuais e atualização com até seis horas. `symbols: []` preserva o comportamento de evento global nessa fonte. Uma URL vazia usa o calendário automático; não é necessário configurar outro sistema para a exportação pública.
 
 ## Documentação
 

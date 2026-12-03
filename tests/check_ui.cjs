@@ -25,10 +25,16 @@ for(const fixture of fixtures.pages){
  const ctx=vm.createContext({console,FormData:FormDataMock,Option:class extends Element{constructor(text,value){super('option',{value});this.textContent=text}},document:{getElementById:id=>ids[id]||null,createElement:tag=>new Element(tag),createTextNode:text=>{const e=new Element('#text');e.textContent=text;return e},createElementNS:(_,tag)=>new Element(tag),querySelectorAll:s=>s.startsWith('#')?(ids[s.split(' ')[0].slice(1)]?.querySelectorAll(s.split(' ')[1])||[]):root.querySelectorAll(s),addEventListener:(k,fn)=>events[k]=fn},window:{location:{pathname:fixture.path,origin:'https://bina.example',search:'',assign:url=>{redirect=url}},confirm:()=>true},setTimeout:()=>0,setInterval:()=>intervals++,fetch:async(url,opts)=>{
   calls.push({url,opts});let data;
   if(url==='/api/auth/me')data={id:1,username:'test',role:fixture.role};else if(url==='/api/status')data=status;
-  else if(url==='/api/symbols')data=[{symbol:'frxEURUSD',name:'EUR/USD',market:'forex',suspended:false},{symbol:'frxGBPUSD',name:'GBP/USD',market:'forex',suspended:false}];
+  else if(url==='/api/symbols')data=['frxEURUSD','frxGBPUSD','frxUSDJPY','frxAUDUSD','frxEURJPY'].map(symbol=>({symbol,name:symbol.slice(3,6)+'/'+symbol.slice(6),market:'forex',suspended:false}));
+  else if(url==='/api/calendar')data={source:'Fonte de teste',events:1,items:[{at:1796304000,currency:'USD',impact:'High',title:'Evento sintético de teste'}],updated_at:1796304000,note:'Teste sem rede',error:''};
   else if(url.startsWith('/api/analytics?'))data=fixtures.analytics;else if(url==='/api/strategies'&&opts.method==='GET')data=catalog;
   else if(url==='/api/operations')data={mode:'demo',account:'D',assets:status.operations};
-  else if(url.startsWith('/api/operations?')&&opts.method==='PUT'){const body=JSON.parse(opts.body);assert.equal(body.assets.length,5);for(const a of body.assets){assert.equal(typeof a.profit_target,'number');assert.equal(typeof a.max_loss,'number');assert.ok(Array.isArray(a.allowed_hours));assert.ok(a.min_payout<=2);}status.operations=body.assets.map(a=>({...a,strategy:catalog.items.find(i=>i.id===a.strategy_id),cycle:{...fixtures.status.operations[0].cycle,profit_target:a.profit_target,max_loss:a.max_loss},analysis:{candles:[],reason:'Saved'}}));data={ok:true};}
+  else if(url.startsWith('/api/operations/asset')&&['POST','PUT'].includes(opts.method)){
+   const body=JSON.parse(opts.body);assert.equal(typeof body.profit_target,'number');assert.equal(typeof body.max_loss,'number');assert.ok(Array.isArray(body.allowed_hours));assert.ok(body.min_payout<=2);assert.ok(url.endsWith('?mode=demo&account=D'));
+   const asset={...body,active:false,strategy:catalog.items.find(i=>i.id===body.strategy_id),cycle:structuredClone(fixtures.status.operations[0].cycle),analysis:{reason:'Pronto para iniciar',candles:[]}};
+   if(opts.method==='POST')status.operations.push(asset);else status.operations=status.operations.map(a=>a.symbol===body.symbol?asset:a);data={ok:true};
+  }
+  else if(url.startsWith('/api/operations/')&&(url.includes('/start?')||url.includes('/stop?'))){const symbol=decodeURIComponent(url.split('/')[3]),asset=status.operations.find(a=>a.symbol===symbol);asset.active=url.includes('/start?');status.running=status.operations.some(a=>a.active);data={ok:true};}
   else if(url.startsWith('/api/limits?')&&opts.method==='PUT'){const b=JSON.parse(opts.body);assert.deepEqual(Object.keys(b).sort(),['max_open_stake','max_open_trades']);assert.equal(typeof b.max_open_stake,'number');assert.equal(typeof b.max_open_trades,'number');data={ok:true}}
   else if(url==='/api/deriv/link')data=structuredClone(link);
   else if(url==='/api/deriv/pat'){const b=JSON.parse(opts.body);assert.equal(b.token,'test-only-pat');link.ticket='test-ticket';link.message='Escolha';link.accounts=[{account_id:'D',mode:'demo',currency:'USD'},{account_id:'R',mode:'real',currency:'USD'}];data=structuredClone(link)}
@@ -46,6 +52,7 @@ for(const fixture of fixtures.pages){
  if(ids.limitsFields)assert.equal(ids.limitsFields.disabled,fixture.role!=='admin');
  if(ids.limitsForm&&fixture.role==='admin'){await ids.limitsForm.events.submit({preventDefault(){},target:ids.limitsForm});assert.ok(calls.some(c=>c.url.startsWith('/api/limits?mode=demo&account=D')))}
  if(ids.patLinkForm){
+  assert.equal(ids.patLinkForm.parent.tag,'details');assert.equal('open' in ids.patLinkForm.parent.attrs,false,'PAT must be collapsed by default');
   assert.equal(ids.oauthConfigForm.elements.redirect_uri.value,'https://bina.example/deriv/callback');assert.equal(ids.oauthAuthorize.disabled,true);
   ids.patLinkForm.elements.app_id.value='pat-app';ids.patLinkForm.elements.token.value='test-only-pat';
   await ids.patLinkForm.events.submit({preventDefault(){},target:ids.patLinkForm});assert.equal(ids.patLinkForm.elements.token.value,'');assert.equal(ids.derivAccountChoices.children.length,2);
@@ -53,19 +60,27 @@ for(const fixture of fixtures.pages){
   ids.oauthConfigForm.elements.client_id.value='oauth-app';await ids.oauthConfigForm.events.submit({preventDefault(){},target:ids.oauthConfigForm});assert.equal(ids.oauthAuthorize.disabled,false);
   await ids.oauthAuthorize.events.click({target:ids.oauthAuthorize});assert.ok(redirect.startsWith('https://auth.deriv.com/oauth2/auth?'));
  }
- if(ids.operationFields){assert.equal(ids.operationFields.disabled,fixture.role!=='admin');assert.equal(ids.assetsEditor.children.length,2);
-  assert.equal(ids.connect.hidden,status.connected);assert.equal(ids.connect.disabled,true);
-  status.connected=false;status.configured=true;status.reconnecting=false;await vm.runInContext('refresh()',ctx);assert.equal(ids.connect.hidden,false);assert.equal(ids.connect.disabled,false);
-  status.connected=true;await vm.runInContext('refresh()',ctx);assert.equal(ids.connect.hidden,true);assert.equal(ids.connect.disabled,true);
+ if(ids.operationFields){
+  assert.equal(ids.operationFields.disabled,fixture.role!=='admin');assert.equal(ids.assetsEditor.children.length,1);
+  for(const id of ['start','stop','connect'])assert.equal(ids[id],undefined,'global controls must be absent');
+  assert.ok(calls.some(c=>c.url==='/api/symbols'),'currency catalog loads automatically');
+  assert.equal(ids.analysisCards.children.length,2);
+  const findButton=(i,action)=>ids.analysisCards.children[i].querySelectorAll('button').find(b=>b.dataset.action===action);
+  await findButton(0,'start').events.click();assert.equal(status.operations[0].active,true);assert.equal(status.operations[1].active,undefined);assert.equal(ids.mode.disabled,false);
+  status.available_modes={demo:true,real:false};ids.mode.value='real';await ids.mode.events.change({target:ids.mode});assert.equal(ids.mode.value,'demo');assert.ok(ids.toast.textContent.includes('ainda não foi vinculada'));assert.equal(status.operations[0].active,true);
   if(fixture.role==='admin'){
-   const symbol=ids.assetsEditor.children[0].querySelectorAll('[name]').find(f=>f.name==='symbol');symbol.value='EURUSD';
-   await ids.loadCurrencySymbols.events.click({target:ids.loadCurrencySymbols});assert.equal(symbol.value,'frxEURUSD');assert.equal(ids.start.disabled,true);assert.ok(ids.toast.textContent.includes('Salve o plano'));
-   for(let i=0;i<6;i++)ids.addAsset.events.click();assert.equal(ids.assetsEditor.children.length,5);assert.equal(ids.start.disabled,true);
-   const pairs=['frxUSDJPY','frxAUDUSD','frxEURJPY'];for(let i=2;i<5;i++){const fields=ids.assetsEditor.children[i].querySelectorAll('[name]');const strategy=fields.find(f=>f.name==='strategy_id');assert.equal(strategy.value,'','new rows must never choose a strategy by default');fields.find(f=>f.name==='symbol').value=pairs[i-2];strategy.value=i===4?fixtures.py.id:catalog.items[1].id;}
-   await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(ids.assetsEditor.children.length,5);assert.equal(ids.start.disabled,false);assert.ok(calls.some(c=>c.url.startsWith('/api/operations?mode=demo&account=D')));
+   assert.equal(ids.operationFields.disabled,false,'adding must remain available while another pair analyzes');
+   const fields=()=>ids.assetsEditor.querySelectorAll('[name]');
+   const add=async(symbol)=>{const f=fields(),currency=f.find(e=>e.name==='symbol'),strategy=f.find(e=>e.name==='strategy_id');assert.equal(currency.tag,'select');assert.equal(currency.value,'');assert.equal(strategy.value,'');currency.value=symbol;strategy.value=fixtures.py.id;await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(fields().find(e=>e.name==='symbol').value,'','successful save clears currency');assert.equal(fields().find(e=>e.name==='strategy_id').value,'','successful save clears strategy');};
+   await add('frxUSDJPY');assert.equal(ids.analysisCards.children.length,3);assert.equal(status.operations[0].active,true);assert.equal(status.operations[2].active,false);
+   await findButton(1,'edit').events.click();assert.equal(fields().find(e=>e.name==='symbol').value,'frxGBPUSD');fields().find(e=>e.name==='stake').value=2;await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(status.operations[1].stake,2);assert.equal(status.operations[0].active,true);
+   await add('frxAUDUSD');await add('frxEURJPY');assert.equal(status.operations.length,5);assert.equal(ids.operationFields.disabled,true);
+   await findButton(1,'edit').events.click();assert.equal(ids.operationFields.disabled,false,'editing remains possible at five currencies');
   }
+  await findButton(0,'stop').events.click();assert.equal(status.operations[0].active,false);assert.equal(status.operations[0].cycle.id,fixtures.status.operations[0].cycle.id);
  }
+ if(ids.calendarRows){assert.ok(calls.some(c=>c.url==='/api/calendar'));assert.equal(ids.calendarRows.children.length,1);assert.ok(ids.calendar.textContent.includes('Fonte de teste'))}
  if(ids.strategyRows)assert.equal(ids.strategySelection,undefined);
 }
-console.log(`UI smoke: ${fixtures.pages.length} page/role combinations; PAT discovery/selection, OAuth setup/redirect, capacity submit and per-pair plans passed (simulated DOM/API).`);
+console.log(`UI smoke: ${fixtures.pages.length} page/role combinations; independent start/stop, add during analysis, clear draft, edit saved rows, currency dropdown, real-mode hint, calendar and OAuth passed (simulated DOM/API).`);
 })().catch(e=>{console.error(e);process.exitCode=1});

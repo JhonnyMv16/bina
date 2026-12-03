@@ -72,7 +72,8 @@ class Deriv:
                 if r.status_code != 200:
                     if self.auth_type=='oauth' and r.status_code==401:
                         raise BrokerError('Autorização OAuth recusada ou expirada. Autorize novamente em Contas Deriv.')
-                    raise BrokerError(f'Autenticação Deriv recusada (HTTP {r.status_code}). Confira no dashboard o App ID, o token e a conta selecionada.')
+                    detail=' Em conta real, confira também se o produto de opções está habilitado na Deriv e autorizado para seu cadastro.' if self.mode=='real' else ''
+                    raise BrokerError(f'Autenticação da conta {self.mode} recusada pela Deriv (HTTP {r.status_code}). Confira a autorização e a conta selecionada no painel.'+detail)
                 url = account_url(r.json()['data']['url'],self.mode)
             self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, max_size=2**22)
             self.authenticated_demo = self.mode=='demo'

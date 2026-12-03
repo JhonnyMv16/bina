@@ -1,21 +1,38 @@
 'use strict';
-let operationsDirty=false,operationDraftMode=null,operationDraftAccount='',operationChoices=[];
+let operationsDirty=false,operationDraftMode=null,operationDraftAccount='',operationChoices=[],operationSymbols=[],editingSymbol=null;
+const pairRequests=new Set();
+function populateSymbols(select,current=''){
+ select.replaceChildren();select.append(new Option('Escolha uma moeda',''));
+ for(const item of operationSymbols)select.append(new Option(item.name||item.symbol,item.symbol));
+ if(current&&!operationSymbols.some(s=>s.symbol===current))select.append(new Option(current+' · indisponível no catálogo',current));
+ select.value=current;
+}
+async function loadCurrencies(){
+ try{operationSymbols=(await api('symbols')).filter(s=>!s.suspended&&(s.market==='forex'||s.symbol?.startsWith('frx')));$('currencyLoadNote').textContent=operationSymbols.length+' pares carregados da Deriv. A disponibilidade de contratos depende da conta.';}
+ catch(err){operationSymbols=[];$('currencyLoadNote').textContent='Não foi possível carregar as moedas. Use Recarregar moedas para tentar novamente.';toast(err.message)}
+ const select=$('assetsEditor').querySelector('select');if(select)populateSymbols(select,select.value);
+}
 async function loadOperationEditor(){
  const data=await api('operations');operationDraftMode=data.mode;operationDraftAccount=data.account;
  operationChoices=profile.role==='admin'?(await api('strategies')).items:data.assets.map(a=>a.strategy);
- $('assetsEditor').replaceChildren();for(const asset of data.assets)appendAsset(asset);
- operationsDirty=false;updateDraftNote();
+ await loadCurrencies();openAssetEditor();
+}
+function openAssetEditor(asset=null){
+ editingSymbol=asset?.symbol||null;$('assetEditorTitle').textContent=asset?'Editar '+asset.symbol:'Adicionar moeda';
+ $('saveAsset').textContent=asset?'Salvar alterações':'Adicionar moeda à lista';
+ $('assetsEditor').replaceChildren();appendAsset(asset||{});operationsDirty=false;updateDraftNote();
 }
 function updateDraftNote(){
- const count=$('assetsEditor').children.length;$('addAsset').disabled=count>=5;
- $('operationDraftNote').textContent=(operationsDirty?'Há alterações não salvas. Salve antes de iniciar. ':'Plano salvo. ')+count+' de 5 pares · '+(operationDraftMode==='real'?'conta real':'demonstração');
+ if(!$('assetsEditor'))return;
+ const count=state?.operations.length||0;
+ $('operationDraftNote').textContent=(editingSymbol?'Editando '+editingSymbol+'. ':'Novo cadastro. ')+(operationsDirty?'Alterações não salvas. ':'')+count+' / 5 moedas cadastradas.';
  if(state)updateOperationControls(state);
 }
 function draftChanged(){operationsDirty=true;updateDraftNote()}
 function appendAsset(asset={}){
  const card=document.createElement('article');card.className='asset-config';const grid=document.createElement('div');grid.className='asset-grid';
  function field(title,name,type,value){const label=document.createElement('label');label.textContent=title;const input=document.createElement('input');input.name=name;input.type=type;input.value=value;input.required=true;label.append(input);return{label,input}}
- const symbol=field('Par de moedas','symbol','text',asset.symbol||'');symbol.input.setAttribute('list','currencyOptions');symbol.input.pattern='[A-Za-z0-9_]{2,30}';symbol.input.placeholder='Ex.: frxEURUSD';symbol.input.autocomplete='off';grid.append(symbol.label);
+ const symbolLabel=document.createElement('label');symbolLabel.textContent='Moeda na Deriv';const symbolSelect=document.createElement('select');symbolSelect.name='symbol';symbolSelect.required=true;populateSymbols(symbolSelect,asset.symbol||'');symbolSelect.disabled=!!editingSymbol;symbolLabel.append(symbolSelect);grid.append(symbolLabel);
  const label=document.createElement('label');label.textContent='Estratégia deste par';const choice=document.createElement('select');choice.name='strategy_id';choice.required=true;choice.append(new Option('Escolha uma estratégia',''));for(const item of operationChoices)choice.append(new Option(item.name+' · v'+item.version,item.id));choice.value=asset.strategy_id||'';label.append(choice);grid.append(label);
  const stake=field('Valor por entrada','stake','number',asset.stake??1);stake.input.min='.35';stake.input.max='100';stake.input.step='.01';grid.append(stake.label);
  const duration=field('Vencimento (minutos)','duration_minutes','number',asset.duration_minutes??5);duration.input.min='1';duration.input.max='60';grid.append(duration.label);
@@ -27,64 +44,88 @@ function appendAsset(asset={}){
  for(const[title,name,value,min,max,step]of [['Máximo de entradas no ciclo','max_trades',asset.max_trades??10,1,500,1],['Máximo de perdas seguidas','max_consecutive_losses',asset.max_consecutive_losses??3,1,20,1],['Pagamento líquido mínimo (%)','min_payout',(asset.min_payout??.8)*100,10,200,1],['Intervalo entre entradas (segundos)','cooldown_seconds',asset.cooldown_seconds??60,0,86400,1]]){const f=field(title,name,'number',value);f.input.min=min;f.input.max=max;f.input.step=step;riskGrid.append(f.label)}
  const hours=field('Horas permitidas (Bahia, 0–23)','allowed_hours','text',(asset.allowed_hours??Array.from({length:24},(_,i)=>i)).join(','));riskGrid.append(hours.label);risk.append(riskGrid);
  const newsLabel=document.createElement('label');newsLabel.className='check';const news=document.createElement('input');news.type='checkbox';news.name='news_filter';news.checked=asset.news_filter??false;newsLabel.append(news,document.createTextNode('Usar bloqueio por calendário neste par'));risk.append(newsLabel);card.append(risk);
- const footer=document.createElement('div');footer.className='asset-footer';const enabled=document.createElement('input');enabled.name='enabled';enabled.type='checkbox';enabled.checked=asset.enabled??true;const enabledLabel=document.createElement('label');enabledLabel.className='check';enabledLabel.append(enabled,document.createTextNode('Analisar e operar este par'));
- const remove=document.createElement('button');remove.type='button';remove.className='secondary compact';remove.textContent='Remover par';remove.addEventListener('click',()=>{card.remove();draftChanged()});footer.append(enabledLabel,remove);card.append(footer);$('assetsEditor').append(card);
+ const footer=document.createElement('div');footer.className='asset-footer';const enabled=document.createElement('input');enabled.name='enabled';enabled.type='checkbox';enabled.checked=asset.enabled??true;const enabledLabel=document.createElement('label');enabledLabel.className='check';enabledLabel.append(enabled,document.createTextNode('Habilitado para início manual'));
+ footer.append(enabledLabel);card.append(footer);$('assetsEditor').append(card);
 }
 function updateOperationControls(s){
- $('operationFields').disabled=profile?.role!=='admin'||s.running||s.evaluating||s.unresolved>0||operationDraftMode!==s.mode||operationDraftAccount!==s.account;
- $('start').disabled=busy||s.running||s.evaluating||!s.connected||s.auth_expired||s.exposure.uncertain||operationsDirty||!s.operations.some(a=>a.enabled&&!a.cycle.stopped);
- $('connect').hidden=s.connected;$('connect').disabled=busy||s.running||s.evaluating||s.connected||!s.configured||s.reconnecting;$('stop').disabled=busy;
- $('start').textContent=s.mode==='real'?'Iniciar operações REAIS':'Iniciar análise e entradas demo';
+ const target=s.operations.find(a=>a.symbol===editingSymbol);
+ $('operationFields').disabled=profile?.role!=='admin'||s.evaluating||s.exposure.uncertain||operationDraftMode!==s.mode||operationDraftAccount!==s.account||!!target?.active||!!target?.cycle.open_count||!editingSymbol&&s.operations.length>=5;
+ $('addAsset').hidden=profile?.role!=='admin';
 }
 function fillPairSelector(id,assets,placeholder){
  const select=$(id),current=select.value,signature=JSON.stringify(assets.map(a=>[a.symbol,a.strategy_id,a.strategy.version]));if(select.dataset.signature===signature)return;
  select.dataset.signature=signature;select.replaceChildren();if(placeholder)select.append(new Option('Selecione um par cadastrado',''));for(const a of assets)select.append(new Option(a.symbol+' · '+a.strategy.name+' v'+a.strategy.version,a.symbol));select.value=assets.some(a=>a.symbol===current)?current:placeholder?'':assets[0]?.symbol||'';
 }
 function renderBacktestChoice(){const a=state?.operations.find(a=>a.symbol===$('backtestSymbol').value);$('selectedStrategy').textContent=a?a.symbol+' → '+a.strategy.name+' · v'+a.strategy.version+' · entrada '+money(a.stake)+' · '+a.duration_minutes+' min':'Escolha o par cujas regras serão avaliadas. Cadastre pares em Operações.'}
-function renderOperationalUI(s){
- if($('state')){
-  updateOperationControls(s);$('state').textContent=s.running?'Analisando os pares':s.connected?'Entradas paradas':'Conecte sua conta '+s.mode;$('reason').textContent=s.reason;$('setupHint').hidden=s.configured||profile?.role!=='admin';$('connection').textContent=s.connected?'Conectado':s.reconnecting?'Reconectando…':'Desconectado';$('connectionDot').classList.toggle('connected',s.connected);
-  $('analysisCount').textContent=s.operations.filter(a=>a.enabled&&!a.cycle.stopped).length+' / 5';$('openCount').textContent=s.exposure.count+' / '+s.config.max_open_trades;$('openStake').textContent=money(s.exposure.stake)+' / '+money(s.config.max_open_stake)+' '+(s.currency||'');$('analysisCards').replaceChildren();
-  for(const a of s.operations){
-   const card=document.createElement('article');card.className='analysis-card';const title=document.createElement('h3'),strategy=document.createElement('p'),reason=document.createElement('p'),time=document.createElement('small'),result=document.createElement('p');
-   title.textContent=a.symbol+(a.enabled?'':' · desativado')+(a.cycle.stopped?' · parado':'');strategy.textContent=a.strategy.name+' · v'+a.strategy.version+' · entrada '+money(a.stake)+' · '+a.duration_minutes+' min';reason.textContent=a.analysis.reason||'Aguardando análise.';time.textContent=a.analysis.analyzed_at?'Última consulta: '+date(a.analysis.analyzed_at):'Ainda não analisado';result.textContent='Ciclo '+a.cycle.id+' · Resultado líquido: '+money(a.cycle.pnl)+' '+(s.currency||'')+' · Meta: '+money(a.profit_target)+' · Perda máxima: '+money(a.max_loss);result.className=a.cycle.pnl<0?'negative':'positive';
-   card.append(title,strategy,reason,result);
-   for(const[label,max,value]of [['Progresso até a meta de lucro',a.profit_target,Math.max(0,a.cycle.pnl)],['Prejuízo líquido do ciclo',a.max_loss,Math.max(0,-a.cycle.pnl)]]){const text=document.createElement('small'),progress=document.createElement('progress');text.textContent=label+': '+money(value)+' / '+money(max);progress.max=max;progress.value=Math.min(max,value);progress.setAttribute('aria-label',label);card.append(text,progress)}
-   if(a.cycle.stopped){const stopped=document.createElement('p');stopped.className='notice';stopped.textContent=a.cycle.stop_reason+' Parado desde '+date(a.cycle.stopped_at)+'. Os outros pares seguem seus próprios limites.';card.append(stopped)}
-   card.append(time);const controls=document.createElement('div');controls.className='actions';
-   if(!a.cycle.stopped){const pause=document.createElement('button');pause.type='button';pause.className='secondary compact';pause.textContent='Parar este par';pause.addEventListener('click',async()=>{pause.disabled=true;try{await api('operations/'+encodeURIComponent(a.symbol)+'/pause?mode='+s.mode+'&account='+encodeURIComponent(s.account),'POST');toast('Novas entradas deste par interrompidas. Contratos abertos continuam.')}catch(err){toast(err.message)}finally{await refresh()}});controls.append(pause)}
-   if(profile?.role==='admin'){const restart=document.createElement('button');restart.type='button';restart.className='secondary compact';restart.textContent='Novo ciclo';restart.disabled=s.evaluating||s.exposure.uncertain||a.cycle.open_count>0;restart.addEventListener('click',async()=>{const question='Iniciar novo ciclo de '+a.symbol+(s.mode==='real'?' com DINHEIRO REAL':'')+'? Os contadores deste par começam do zero. Meta '+money(a.profit_target)+', perda máxima '+money(a.max_loss)+'. '+(s.running?'O motor está ativo e o par poderá voltar a entrar.':'O motor continuará parado até você iniciá-lo.');if(!window.confirm(question))return;restart.disabled=true;try{await api('operations/'+encodeURIComponent(a.symbol)+'/restart?mode='+s.mode+'&account='+encodeURIComponent(s.account),'POST',{confirm_real:s.mode==='real'});toast('Novo ciclo criado. Histórico anterior preservado.')}catch(err){toast(err.message)}finally{await refresh()}});controls.append(restart)}
-   card.append(controls);$('analysisCards').append(card);
+function operationPath(symbol,action,s=state){return 'operations/'+encodeURIComponent(symbol)+'/'+action+'?mode='+s.mode+'&account='+encodeURIComponent(s.account)}
+async function pairAction(asset,action,s){
+ if(pairRequests.has(asset.symbol))return;
+ if(action==='start'&&s.mode==='real'&&!window.confirm('Iniciar '+asset.symbol+' com DINHEIRO REAL? Entrada '+money(asset.stake)+', meta '+money(asset.profit_target)+', perda máxima '+money(asset.max_loss)+'. Estratégia experimental.'))return;
+ if(action==='restart'&&!window.confirm('Criar novo ciclo de '+asset.symbol+(s.mode==='real'?' com DINHEIRO REAL':'')+'? Zera contadores deste par e preserva histórico. Depois será necessário clicar em Iniciar.'))return;
+ pairRequests.add(asset.symbol);
+ try{
+  if(action==='restart')await api(operationPath(asset.symbol,'stop',s),'POST');
+  await api(operationPath(asset.symbol,action,s),'POST',action==='start'||action==='restart'?{confirm_real:s.mode==='real'}:undefined);
+  toast(action==='start'?'Análise e entradas iniciadas somente em '+asset.symbol+'.':action==='stop'?'Análise parada neste par. Contratos existentes continuam.':'Novo ciclo criado. Use Iniciar nesta moeda para analisar.');
+ }catch(err){toast(err.message)}finally{pairRequests.delete(asset.symbol);await refresh()}
+}
+function renderSavedOperations(s){
+ $('analysisCards').replaceChildren();
+ for(const a of s.operations){
+  const card=document.createElement('article');card.className='analysis-card';
+  const title=document.createElement('h3'),info=document.createElement('p'),reason=document.createElement('p'),result=document.createElement('p');
+  const name=operationSymbols.find(i=>i.symbol===a.symbol)?.name||a.symbol;
+  title.textContent=name+' · '+(a.active?'Analisando':a.cycle.stopped?'Limite atingido / parado':'Parado');
+  info.textContent=a.strategy.name+' · v'+a.strategy.version+' · entrada '+money(a.stake)+' · '+a.duration_minutes+' min';
+  reason.textContent=a.cycle.stopped?a.cycle.stop_reason:a.analysis.reason||'Pronto para iniciar individualmente.';
+  result.textContent='Resultado do ciclo: '+money(a.cycle.pnl)+' '+(s.currency||'')+' · entradas '+a.cycle.trades+' / '+a.max_trades+' · ganhos '+a.cycle.wins+' / perdas '+a.cycle.losses;
+  card.append(title,info,reason,result);
+  for(const[label,max,value]of [['Meta',a.profit_target,Math.max(0,a.cycle.pnl)],['Perda máxima',a.max_loss,Math.max(0,-a.cycle.pnl)]]){const note=document.createElement('small'),progress=document.createElement('progress');note.textContent=label+': '+money(value)+' / '+money(max);progress.max=max;progress.value=Math.min(max,value);progress.setAttribute('aria-label',label);card.append(note,progress)}
+  const controls=document.createElement('div');controls.className='actions';
+  const blocked=s.evaluating||s.exposure.uncertain||pairRequests.has(a.symbol);
+  function button(label,action,disabled,handler){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.action=action;b.disabled=!!disabled;b.className=action==='stop'?'danger':'secondary compact';b.addEventListener('click',handler);controls.append(b)}
+  button(a.active?'Analisando…':'Iniciar análise e entradas','start',blocked||a.active||a.cycle.stopped||!a.enabled||!s.configured||s.auth_expired,()=>pairAction(a,'start',s));
+  button('Parar este par','stop',pairRequests.has(a.symbol)||!a.active,()=>pairAction(a,'stop',s));
+  if(profile?.role==='admin'){
+   button(a.active?'Parar e editar':'Editar','edit',blocked||a.cycle.open_count>0,async()=>{
+    if(operationsDirty&&!window.confirm('Descartar o cadastro não salvo para editar esta moeda?'))return;
+    try{if(a.active)await api(operationPath(a.symbol,'stop',s),'POST');await refresh();const latest=state.operations.find(row=>row.symbol===a.symbol);if(latest?.cycle.open_count)throw Error('Aguarde a liquidação deste par antes de editar.');openAssetEditor(latest);$('assetEditorTitle').scrollIntoView({behavior:'smooth'})}catch(err){toast(err.message)}
+   });
+   button('Remover','remove',blocked||a.active||a.cycle.open_count>0,async()=>{if(!window.confirm('Remover '+a.symbol+' da lista? O histórico será preservado.'))return;try{await api('operations/asset/'+encodeURIComponent(a.symbol)+'?mode='+s.mode+'&account='+encodeURIComponent(s.account),'DELETE');await refresh();if(editingSymbol===a.symbol)openAssetEditor()}catch(err){toast(err.message)}});
+   if(a.cycle.stopped)button('Novo ciclo','restart',blocked||a.cycle.open_count>0,()=>pairAction(a,'restart',s));
   }
-  if(!s.operations.length){const note=document.createElement('p');note.textContent='Cadastre pares e escolha uma estratégia para cada um.';$('analysisCards').append(note)}
+  card.append(controls);$('analysisCards').append(card);
+ }
+ if(!s.operations.length){const empty=document.createElement('p');empty.textContent='Nenhuma moeda cadastrada. Adicione uma moeda no formulário acima.';$('analysisCards').append(empty)}
+}
+function renderEconomicCalendar(data){
+ if(!$('calendarRows'))return;
+ $('calendar').textContent=data.error||data.source+' · '+data.events+' eventos · '+(data.updated_at?'consultado '+date(data.updated_at):'aguardando primeira consulta');
+ $('calendarNote').textContent=data.note||'';$('calendarRows').replaceChildren();
+ for(const e of data.items||[]){const row=document.createElement('tr');cell(row,date(e.at));cell(row,e.currency||'Pares definidos');cell(row,({High:'Alto',Medium:'Médio'})[e.impact]||e.impact||'—');cell(row,e.title);cell(row,e.forecast||'—');cell(row,e.previous||'—');$('calendarRows').append(row)}
+ $('calendarEmpty').hidden=!!data.items?.length;
+}
+function renderOperationalUI(s){
+ if($('operationsPage')){
+  updateDraftNote();$('reason').textContent=s.reason;$('setupHint').hidden=s.configured||profile?.role!=='admin';$('connection').textContent=s.connected?'Conta conectada':s.reconnecting?'Reconectando…':'A conta será conectada ao iniciar uma moeda';$('connectionDot').classList.toggle('connected',s.connected);
+  $('analysisCount').textContent=s.operations.filter(a=>a.active).length+' / 5';$('openCount').textContent=s.exposure.count+' / '+s.config.max_open_trades;$('openStake').textContent=money(s.exposure.stake)+' / '+money(s.config.max_open_stake)+' '+(s.currency||'');renderSavedOperations(s);
   $('openRows').replaceChildren();for(const o of s.open_orders){const tr=document.createElement('tr');cell(tr,o.account+' · '+o.symbol);cell(tr,o.direction==='CALL'?'Alta':'Baixa');cell(tr,money(o.stake)+' '+o.currency);cell(tr,o.strategy_name+' · v'+o.strategy_version);cell(tr,o.contract_id||'Sem confirmação');cell(tr,o.status==='open'?'Aberta':o.status==='uncertain'?'Conferência necessária':'Confirmação pendente');$('openRows').append(tr)}$('noOpenOrders').hidden=!!s.open_orders.length;
  }
  if($('marketSymbol')){
-  fillPairSelector('marketSymbol',s.operations,false);const a=s.operations.find(a=>a.symbol===$('marketSymbol').value),analysis=a?.analysis||{};$('chartTitle').textContent=a?a.symbol+' · 1 minuto':'Nenhum par cadastrado';line('chart',(analysis.candles||[]).map(c=>c.close));$('chartEmpty').hidden=!!analysis.candles?.length;$('signalText').textContent=a?a.strategy.name+' · '+(analysis.reason||'Aguardando análise'):'Configure os pares em Operações.';$('calendar').textContent=!a?.news_filter?'Filtro desativado.':s.calendar.error||(!s.calendar.configured?'Fonte não configurada.':s.calendar.events+' eventos.');
+  fillPairSelector('marketSymbol',s.operations,false);const a=s.operations.find(a=>a.symbol===$('marketSymbol').value),analysis=a?.analysis||{};$('chartTitle').textContent=a?a.symbol+' · 1 minuto':'Nenhum par cadastrado';line('chart',(analysis.candles||[]).map(c=>c.close));$('chartEmpty').hidden=!!analysis.candles?.length;$('signalText').textContent=a?a.strategy.name+' · '+(analysis.reason||'Aguardando análise'):'Configure os pares em Operações.';
+  $('calendarFilter').textContent=a?.news_filter?'Filtro deste par ativado: eventos relevantes bloqueiam entradas.':'Filtro deste par desativado. O calendário continua visível.';
  }
  if($('backtestSymbol')){fillPairSelector('backtestSymbol',s.operations,true);renderBacktestChoice()}
 }
 $('marketSymbol')?.addEventListener('change',()=>{if(state)renderOperationalUI(state)});
 $('backtestSymbol')?.addEventListener('change',renderBacktestChoice);
-$('addAsset')?.addEventListener('click',()=>{if($('assetsEditor').children.length>=5)return;appendAsset();draftChanged()});
+$('addAsset')?.addEventListener('click',()=>{if(!operationsDirty||window.confirm('Limpar os campos não salvos?'))openAssetEditor()});
 $('operationPlanForm')?.addEventListener('input',draftChanged);$('operationPlanForm')?.addEventListener('change',draftChanged);
 $('operationPlanForm')?.addEventListener('submit',async e=>{
- e.preventDefault();const assets=[];for(const card of $('assetsEditor').children){const asset={};for(const el of card.querySelectorAll('[name]'))asset[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;asset.allowed_hours=asset.allowed_hours.split(',').map(x=>Number(x.trim()));asset.min_payout/=100;assets.push(asset)}
- const button=e.target.querySelector('button[type=submit]');button.disabled=true;try{await api('operations?mode='+operationDraftMode+'&account='+encodeURIComponent(operationDraftAccount),'PUT',{assets});await loadOperationEditor();toast('Pares e estratégias salvos. Robô permanece parado.')}catch(err){toast(err.message)}finally{button.disabled=false;await refresh()}
+ e.preventDefault();const asset={};for(const el of $('assetsEditor').querySelectorAll('[name]'))asset[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;
+ asset.allowed_hours=asset.allowed_hours.split(',').map(x=>Number(x.trim()));asset.min_payout/=100;
+ const path='operations/asset'+(editingSymbol?'/'+encodeURIComponent(editingSymbol):'')+'?mode='+operationDraftMode+'&account='+encodeURIComponent(operationDraftAccount);
+ $('saveAsset').disabled=true;
+ try{await api(path,editingSymbol?'PUT':'POST',asset);await refresh();openAssetEditor();toast('Moeda salva na lista. Campos limpos para adicionar outra; use Iniciar no par desejado.')}catch(err){toast(err.message)}finally{$('saveAsset').disabled=false}
 });
-$('loadCurrencySymbols')?.addEventListener('click',async e=>{
- e.target.disabled=true;
- try{
-  const symbols=(await api('symbols')).filter(s=>!s.suspended&&(s.market==='forex'||s.symbol?.startsWith('frx')));
-  $('currencyOptions').replaceChildren();for(const s of symbols)$('currencyOptions').append(new Option(s.name+' · '+s.symbol,s.symbol));
-  const corrections=[];
-  for(const input of $('assetsEditor').querySelectorAll('[name]')){
-   if(input.name!=='symbol'||symbols.some(s=>s.symbol===input.value))continue;
-   const alias=input.value.replace(/[^A-Za-z0-9_]/g,'').toLowerCase();if(!alias)continue;
-   const matches=symbols.filter(s=>s.symbol.toLowerCase()===alias||s.symbol.replace(/^frx/,'').toLowerCase()===alias);
-   if(matches.length===1){corrections.push(input.value+' → '+matches[0].symbol);input.value=matches[0].symbol}
-  }
-  if(corrections.length)draftChanged();
-  toast(corrections.length?'Códigos oficiais encontrados: '+corrections.join(', ')+'. Salve o plano antes de iniciar.':'Pares carregados. Use o código oficial exibido, por exemplo frxEURUSD.');
- }catch(err){toast(err.message)}finally{e.target.disabled=false}
-});
+$('loadCurrencySymbols')?.addEventListener('click',loadCurrencies);

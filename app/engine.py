@@ -15,65 +15,7 @@ from .operations import OperationStore
 from .cycles import OperationCycles
 
 
-class Event(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    title: str = Field(min_length=1, max_length=160)
-    at: int = Field(gt=0)
-    symbols: list[str] = Field(default_factory=list, max_length=100)
-
-
-class Feed(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    updated_at: int = Field(gt=0)
-    events: list[Event] = Field(max_length=5000)
-
-
-class Calendar:
-    """Optional external normalized JSON feed. Disabled means no macro analysis."""
-    def __init__(self, url=''):
-        self.url = url
-        self.feed = None
-        self.last_try = 0
-        self.error = ''
-
-    async def refresh(self):
-        self.last_try = time.time()
-        if not self.url:
-            self.error = 'Fonte externa não configurada.'
-            return
-        if urlsplit(self.url).scheme != 'https':
-            self.error = 'A fonte deve usar HTTPS.'
-            return
-        try:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as c:
-                async with c.stream('GET', self.url) as r:
-                    r.raise_for_status()
-                    buf = b''
-                    async for chunk in r.aiter_bytes():
-                        buf += chunk
-                        if len(buf) > 2_000_000:
-                            raise ValueError('Feed excede limite.')
-            feed = Feed.model_validate_json(buf)
-            age = time.time() - feed.updated_at
-            if not -30 <= age <= 21600:
-                raise ValueError('Feed desatualizado.')
-            self.feed, self.error = feed, ''
-        except Exception:
-            self.feed = None
-            self.error = 'Falha ou dados inválidos/desatualizados na fonte externa.'
-
-    def reason(self, symbol, now):
-        if not self.feed or self.error or not -30 <= now - self.feed.updated_at <= 21600:
-            return 'Filtro externo ativo, mas o calendário está indisponível ou desatualizado.'
-        for event in self.feed.events:
-            if (not event.symbols or symbol in event.symbols) and abs(event.at-now) <= 15*60:
-                return 'Pausa por evento econômico: '+event.title
-        return None
-
-    def status(self):
-        return dict(configured=bool(self.url), updated_at=self.feed.updated_at if self.feed else None,
-                    events=len(self.feed.events) if self.feed else 0, error=self.error,
-                    note='Bloqueia 15 minutos antes e depois dos eventos. Não prevê direção de notícias.')
+from .economic_calendar import Calendar,Event,Feed
 
 
 class Engine:
@@ -88,6 +30,8 @@ class Engine:
         self.evaluating=False
         self.calendar = calendar or Calendar()
         self.running = False
+        self.active_symbols = None  # None only for the legacy start-all API; never persisted
+        self.stop_generation=0;self.pair_stop_generation={}
         self.reason = 'Parado. Conecte a conta de demonstração para começar.'
         self.candles = []
         self.last_candle = None
@@ -111,6 +55,7 @@ class Engine:
         return getattr(self.broker,'authenticated',self.broker.authenticated_demo)
 
     def halt(self, reason,category='errors'):
+        self.stop_generation+=1
         self.running = False
         self.reason = reason
         self.journal.log(reason)
@@ -125,17 +70,24 @@ class Engine:
             except ValueError:meta=dict(id=asset.strategy_id,name='Estratégia/configuração inválida',version='?',error=True)
             cycle=self.cycles.status(asset);analysis=dict(self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None)))
             if cycle['stopped']:analysis['reason']=cycle['stop_reason']
-            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'analysis':analysis})
+            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'analysis':analysis,
+                        'active':self.is_active(asset.symbol) and not cycle['stopped']})
         return out
-    async def start(self,confirm_real=False):
+    def is_active(self,symbol):
+        return self.running and (self.active_symbols is None or symbol in self.active_symbols)
+
+    async def start(self,confirm_real=False,symbol=None,expected=None,stop_token=None):
+        pair_epoch=lambda:self.pair_stop_generation.get(symbol,0) if symbol else sum(self.pair_stop_generation.values())
+        stop_token=stop_token or (self.stop_generation,pair_epoch())
         async with self.gate:
+            if expected and expected!=(self.broker.mode,self.broker.account):raise ValueError('A conta mudou. Recarregue as operações.')
             if self.evaluating:raise ValueError('Aguarde a avaliação histórica terminar antes de iniciar.')
             if not self.connected:raise ValueError('Conecte a conta selecionada primeiro.')
             if getattr(self.broker,'auth_expired',False):raise ValueError('Autorização OAuth expirada. Autorize novamente em Contas Deriv.')
             if getattr(self.broker,'mode','demo')=='real' and not confirm_real:raise ValueError('Confirme explicitamente o início das operações em conta real.')
             rows=self.journal.unresolved()
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
-            assets=[a for a in self.operations.get() if a.enabled];limits=self.journal.config()
+            assets=[a for a in self.operations.get() if a.enabled and (symbol is None or a.symbol==symbol)];limits=self.journal.config()
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
             assets=[a for a in assets if not self.cycles.status(a)['stopped']]
             if not assets:raise ValueError('Todos os pares estão parados pelos próprios limites. Inicie um Novo ciclo no par desejado.')
@@ -148,16 +100,34 @@ class Engine:
             for asset in assets:
                 asset.config(limits);custom=self.strategies.get(asset.strategy_id)
                 if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
-            self.running=True;self.reason=f'Analisando {len(assets)} pares, cada um com sua estratégia.'
+            if stop_token!=(self.stop_generation,pair_epoch()):
+                raise ValueError('Início cancelado por uma solicitação de parada. Use Iniciar novamente quando desejar.')
+            if symbol is not None:
+                if not self.running:self.active_symbols=set()
+                elif self.active_symbols is None:self.active_symbols={a.symbol for a in self.operations.get() if a.enabled and not self.cycles.status(a)['stopped']}
+                self.active_symbols.add(symbol)
+            else:self.active_symbols=None
+            self.running=True;self.reason=f'Análise iniciada: '+', '.join(a.symbol for a in assets)+'.'
             self.journal.log(self.reason+' '+', '.join(a.symbol+' → '+a.strategy_id for a in assets))
             self.notify('connection',self.reason+' Estratégias experimentais; entradas fixas, sem martingale.')
 
     async def stop(self):
+        self.stop_generation+=1
         self.running = False  # immediately prevents a buy after an in-flight proposal
         async with self.gate:
             self.reason = 'Novas entradas interrompidas. Contratos abertos continuam até a liquidação.'
             self.journal.log(self.reason)
             self.notify('connection',self.reason)
+
+    async def stop_pair(self,symbol):
+        self.operations.asset(symbol)  # immediate, before waiting behind any proposal
+        self.pair_stop_generation[symbol]=self.pair_stop_generation.get(symbol,0)+1
+        if self.running and self.active_symbols is None:
+            self.active_symbols={a.symbol for a in self.operations.get() if a.enabled}
+        if self.active_symbols is not None:self.active_symbols.discard(symbol)
+        if self.active_symbols is not None and not self.active_symbols:self.running=False
+        self.analysis.setdefault(symbol,{})['reason']='Análise e novas entradas deste par paradas. Contratos existentes continuam.'
+        self.journal.log(f'{symbol}: análise parada, mantendo histórico e orçamento do ciclo.')
 
     async def settle(self):
         for row in self.journal.unresolved():
@@ -194,7 +164,7 @@ class Engine:
             self.phase='consulta dos contratos';await self.settle()
             if self.running and getattr(self.broker,'auth_expired',False):
                 self.halt('Autorização OAuth expirada. Novas entradas paradas; renove em Contas Deriv.','connection');return
-            limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled]
+            limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled and self.is_active(a.symbol)]
             eligible=[]
             for asset in assets:
                 cycle=self.cycles.status(asset)
@@ -214,6 +184,7 @@ class Engine:
             if self.running:self.reason=f'Analisando {len(assets)} pares · {self.journal.exposure()["count"]} contratos em aberto.'
 
     async def analyze_asset(self,asset,limits,server_time):
+        if not self.is_active(asset.symbol):return
         state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'));config=asset.config(limits)
         cycle=self.cycles.status(asset)
         if cycle['stopped']:state['reason']=cycle['stop_reason'];return
@@ -240,7 +211,7 @@ class Engine:
         except ValueError:state['reason']='Falha ou limite de execução da estratégia.';self.halt(state['reason']+' Confira o script e o serviço de estratégias.');return
         state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
         if not direction:state['reason']='Sem sinal da estratégia deste par.';return
-        if not self.running:return
+        if not self.is_active(asset.symbol):return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
         scope,params=self.journal.scope();last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled') AND symbol=?"+scope,(asset.symbol,*params)).fetchone()[0]
@@ -250,7 +221,7 @@ class Engine:
         self.phase='proposta de '+asset.symbol;proposal=await self.broker.proposal(config,direction);ask,payout=float(proposal['ask_price']),float(proposal['payout'])
         if not all(math.isfinite(x) for x in (ask,payout)) or not 0<ask<=config.stake:state['reason']='Proposta inválida ou acima da entrada autorizada.';return
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
-        if not self.running:return
+        if not self.is_active(asset.symbol):return
         if time.time()-candle-60>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return

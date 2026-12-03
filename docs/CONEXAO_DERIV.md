@@ -8,7 +8,7 @@ Tudo é configurado em **Contas Deriv** pelo administrador e salvo no SQLite. N�
 2. Na área de tokens, crie um **Personal Access Token**, com permissão **trade**. Não conceda pagamento/saque. A Deriv mostra o token na criação; guarde-o com segurança.
 3. No BINA, abra **Contas Deriv → Token PAT**, informe App ID e PAT e clique em **Buscar minhas contas**.
 4. Clique em **Vincular conta demo** na conta desejada. Se quiser configurar real, vincule explicitamente a conta real apresentada pela Deriv. A busca não compra, cria contas, deposita nem transfere dinheiro.
-5. Abra **Operações**, escolha demonstração e clique em **Conectar Deriv**. Confira saldo e moeda. Iniciar entradas continua sendo uma ação separada.
+5. Abra **Operações**, escolha demonstração e use **Iniciar análise e entradas** na moeda desejada. Confira saldo e moeda. Iniciar entradas continua sendo uma ação separada.
 
 O PAT sozinho não basta: chamadas REST de aplicativos PAT exigem o cabeçalho `Deriv-App-ID`. O assistente encontra o ID da conta automaticamente. Cadastro manual continua disponível na seção de recuperação.
 

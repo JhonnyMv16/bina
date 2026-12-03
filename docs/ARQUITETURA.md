@@ -1,4 +1,4 @@
-# BINA 3.2 — contexto para desenvolvedores e IAs
+# BINA 3.3 — contexto para desenvolvedores e IAs
 
 ## Escopo e páginas
 
@@ -107,3 +107,13 @@ Registros antigos sem auth_type continuam PAT. OAuth grava auth_type=oauth e exp
 Antes de ligar o motor, Deriv.validate_symbols compara os pares habilitados com active_symbols. Identificadores não são inferidos nem alterados no backend; códigos alternativos recebem uma sugestão somente se ela estiver no catálogo e for única. O botão Carregar pares corrige aliases reconhecidos no rascunho, marca alterações pendentes e exige salvar. InvalidSymbol não derruba uma conexão válida. BrokerRequestError contém apenas operação, símbolo validado e código sanitizado, nunca a mensagem/payload bruto do provedor. Erros de API/dados pausam entradas e preservam o socket para acompanhar contratos; falhas de transporte registram etapa/tipo seguro e seguem reconexão sem retomar compras.
 
 O botão Conectar fica oculto enquanto conectado e indisponível durante reconexão/avaliação. POST /api/connect em uma conta já autenticada é idempotente: não fecha/reabre o socket nem duplica logs.
+
+## Operações individuais, edição incremental e calendário (3.3)
+
+A UI `/operations` tem um rascunho de asset, limpo após salvar, com moeda selecionada do catálogo da Deriv, estratégia explícita e limites; a lista renderiza registros salvos e controles individuais. `POST /api/operations/asset`, `PUT/DELETE /api/operations/asset/{symbol}` alteram somente um registro e preservam os demais, inclusive runtime/análise. Não redefinem ciclos. Alvo ativo ou com contrato bloqueia edição/remoção; uma pendência incerta bloqueia todas as alterações. Outros pares podem seguir analisando e contratos confirmados de outros pares podem continuar. Máximo de cinco registros. Operador controla start/stop; admin gerencia o plano. APIs antigas de plano/start/stop permanecem por compatibilidade, com suas guardas globais.
+
+`POST /api/operations/{symbol}/start` confirma real, confere contexto e conecta somente se necessário, sem comprar nessa fase. Engine.start valida o alvo e o adiciona ao conjunto de execução. `stop` remove imediatamente só esse alvo, antes de esperar uma proposta; não muda enabled nem o ciclo. Guardas antes da proposta e antes da compra conferem is_active(symbol). Gerações global/por par cancelam inícios se uma parada ocorrer durante conexão/validação. Reconexão/reinício começa parado e não restaura esse conjunto temporário. O status inclui active por linha e available_modes somente com booleanos públicos, sem credenciais.
+
+Troca de conta pela UI permite confirmar parada de análises se não há contratos; a API ainda exige motor parado e ausência de pendências. A falta de conta real vinculada recebe mensagem específica; não presumir que a conta Deriv está ativada/inativa apenas por essa ausência. O início real exige confirmação por moeda.
+
+`app/economic_calendar.py` preserva imports Calendar/Feed/Event em engine para compatibilidade. Produção usa exportação semanal pública como padrão, sem credencial, ou CALENDAR_URL explícito. O cache em integrations.economic_calendar_cache inclui feed validado, consulta/erro e URL. Refresh sob lock limita exportação a 1 h (inclusive falhas) e fonte personalizada a 60 s. GET /api/calendar atualiza na página, e pares com filtro atualizam no motor; não existe download obrigatório no lifespan. Eventos públicos são alto/médio, data com fuso, moeda validada; são aplicados a pares frx com moeda correspondente, não a sintéticos. Falha/staleness bloqueia o filtro, sem alterar a fonte em silêncio. A tabela exibe programação/previsão/anterior, não resultado divulgado.
