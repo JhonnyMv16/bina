@@ -1,11 +1,6 @@
-# BINA: inserir diretamente no VirtualHost HTTPS (:443) do dominio.
-# Requer mod_proxy e mod_proxy_http. Nao colocar em .htaccess ou Directory.
-# Preserve o restante do site, certificados e arquivos de validacao do aaPanel.
-# Nao e uma configuracao completa; veja docs/AAPANEL.md#apache-sem-nginx.
 ProxyRequests Off
 ProxyPreserveHost On
 
-# Manter a exclusao antes do encaminhamento geral para validacao/renovacao SSL.
 ProxyPass "/.well-known/" "!"
 ProxyPass "/" "http://127.0.0.1:18080/"
 ProxyPassReverse "/" "http://127.0.0.1:18080/"

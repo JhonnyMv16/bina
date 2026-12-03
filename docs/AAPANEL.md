@@ -82,39 +82,7 @@ Escolha o servidor que sua VPS já utiliza. O BINA não exige Nginx. O menu **Pr
 
 ### Apache sem Nginx
 
-Este é o caminho para quem usa Apache e quer continuar com ele. O Docker/Python permanece rodando na porta local **18080**; somente o site do BINA recebe a configuração de encaminhamento. Não troque o servidor web dos outros sites.
-
-**1. Confira se o BINA responde na VPS.**
-
-```bash
-curl http://127.0.0.1:18080/health
-```
-
-Continue quando a resposta contiver `"ok":true`. Se não responder, resolva a inicialização do container/processo antes de configurar o domínio.
-
-**2. Crie o site normal no Apache.**
-
-No aaPanel, abra **Sites → Adicionar site** (em algumas versões, **Website → PHP Project → Add site**). Informe o domínio/subdomínio do BINA, já apontado ao IP da VPS, e selecione o tipo **estático/Static**. Não é necessário PHP nem criar banco MySQL.
-
-Use uma raiz pública separada, por exemplo `/www/wwwroot/bina-site`. Não use `/www/wwwroot/bina` como raiz pública: essa pasta contém código, `.env` e dados privados.
-
-**3. Ative o certificado SSL.**
-
-Nas configurações desse site, emita/instale o certificado e ative HTTPS. Faça isso antes de inserir o encaminhamento. Preserve os caminhos dos certificados e as configurações SSL geradas pelo aaPanel.
-
-**4. Confira os módulos do Apache.**
-
-Na instalação padrão do Apache do aaPanel:
-
-```bash
-/www/server/apache/bin/apachectl -M | grep -E 'proxy_module|proxy_http_module'
-```
-
-Os módulos `proxy_module` e `proxy_http_module` precisam aparecer. Se não aparecerem, habilite os módulos correspondentes no Apache instalado pelo aaPanel antes de continuar. Use a configuração desse Apache; não instale uma segunda cópia pelo gerenciador de pacotes do sistema. O caminho do executável pode variar em instalações personalizadas.
-
-**5. Insira o trecho no site HTTPS do BINA.**
-
-Abra **Sites → seu domínio do BINA → Configuração**. Preserve uma cópia da configuração atual para poder restaurá-la. Localize o bloco `<VirtualHost ...:443>` do domínio e coloque as linhas abaixo **dentro desse bloco**, antes de `</VirtualHost>` e **fora de qualquer `<Directory>`**. Não coloque em `.htaccess` e não substitua a configuração inteira.
+No site do BINA no aaPanel, cole dentro do `<VirtualHost ...:443>`, fora de `<Directory>`:
 
 ```apache
 ProxyRequests Off
@@ -124,33 +92,6 @@ ProxyPass "/.well-known/" "!"
 ProxyPass "/" "http://127.0.0.1:18080/"
 ProxyPassReverse "/" "http://127.0.0.1:18080/"
 ```
-
-O trecho também está pronto para consulta em [deploy/apache-proxy.conf.example](../deploy/apache-proxy.conf.example). A exclusão de `/.well-known/` deve ficar antes do encaminhamento geral para manter os arquivos de validação/renovação do certificado atendidos pelo próprio site. Preserve os aliases/arquivos de validação SSL que o aaPanel já criou.
-
-A porta **443** pertence ao site HTTPS no Apache; **18080** pertence ao BINA na interface local. Não altere o Apache para escutar em 18080 e não mude as portas dos outros sites.
-
-**6. Valide antes de recarregar.**
-
-Use no terminal do aaPanel:
-
-```bash
-/www/server/apache/bin/apachectl -t &&
-/www/server/apache/bin/apachectl graceful
-```
-
-O primeiro comando deve retornar `Syntax OK`. O `&&` só permite a recarga se a validação passar. Se aparecer `Invalid command 'ProxyPass'` ou `ProxyPreserveHost`, volte à verificação dos módulos. Se houver erro de contexto, confira se o trecho está diretamente no VirtualHost correto. Não prossiga com a recarga enquanto houver erro; restaure a cópia do site se necessário.
-
-**7. Acesse o painel pelo domínio.**
-
-Abra `https://SEU-DOMINIO/login` (substitua pelo domínio criado), entre com o usuário inicial `admin` e a senha exibida pelo instalador. Se já alterou a senha no dashboard, use a senha atual. Também pode conferir a aplicação pelo domínio:
-
-```bash
-curl https://SEU-DOMINIO/health
-```
-
-O domínio deve responder com `"ok":true`, com certificado válido. Mantenha `COOKIE_SECURE=true`. Depois cadastre App ID, conta e PAT em **Contas e segurança** e configure os alertas na página **Telegram**.
-
-Esse procedimento usa proxy reverso nativo do Apache, **sem instalar Nginx e sem usar o menu Proxy Project**. Acesso sem qualquer proxy exigiria outra configuração de publicação e TLS diretamente no BINA; não é o modo descrito aqui.
 
 ### Nginx com Proxy Project
 

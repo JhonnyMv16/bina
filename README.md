@@ -20,6 +20,19 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 - Exportação CSV, avaliação histórica por arquivo e relatório JSON.
 - Backup consistente do banco e da chave de criptografia pelo terminal.
 
+## Proxy no Apache
+
+No site do BINA no aaPanel, cole dentro do `<VirtualHost ...:443>`, fora de `<Directory>`:
+
+```apache
+ProxyRequests Off
+ProxyPreserveHost On
+
+ProxyPass "/.well-known/" "!"
+ProxyPass "/" "http://127.0.0.1:18080/"
+ProxyPassReverse "/" "http://127.0.0.1:18080/"
+```
+
 ## Instalação no aaPanel
 
 O passo a passo com **Python + Supervisor** e a alternativa **Docker Compose** estão em [docs/AAPANEL.md](docs/AAPANEL.md). O guia também mostra como publicar o domínio com [Apache sem instalar Nginx](docs/AAPANEL.md#apache-sem-nginx) ou com [Nginx no Proxy Project](docs/AAPANEL.md#nginx-com-proxy-project).
