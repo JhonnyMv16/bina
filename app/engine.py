@@ -99,6 +99,7 @@ class Engine:
         self.reconnect_needed=False
         self.reconnect_at=0
         self.reconnect_attempts=0
+        self.phase='consulta da conta'
 
     def notify(self,category,message,key=None):
         if self.notifier:
@@ -138,6 +139,12 @@ class Engine:
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
             assets=[a for a in assets if not self.cycles.status(a)['stopped']]
             if not assets:raise ValueError('Todos os pares estão parados pelos próprios limites. Inicie um Novo ciclo no par desejado.')
+            validator=getattr(self.broker,'validate_symbols',None)
+            if validator:
+                try:await validator([a.symbol for a in assets])
+                except BrokerError as exc:
+                    self.reason=str(exc);self.journal.log(self.reason)
+                    raise
             for asset in assets:
                 asset.config(limits);custom=self.strategies.get(asset.strategy_id)
                 if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
@@ -181,9 +188,10 @@ class Engine:
         async with self.gate:
             if not self.connected:return
             if time.time()-self.last_heartbeat>=30:
+                self.phase='consulta do saldo'
                 await self.broker.balance();self.last_heartbeat=time.time();self.last_balance_at=self.last_heartbeat;self.journal.currency=self.broker.currency
                 self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')));self.journal.db.commit()
-            await self.settle()
+            self.phase='consulta dos contratos';await self.settle()
             if self.running and getattr(self.broker,'auth_expired',False):
                 self.halt('Autorização OAuth expirada. Novas entradas paradas; renove em Contas Deriv.','connection');return
             limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled]
@@ -197,7 +205,7 @@ class Engine:
                 self.halt('Todos os pares foram parados pelos limites individuais. Use Novo ciclo no par desejado.','limits');return
             assets=eligible
             if any(a.news_filter for a in assets) and time.time()-self.calendar.last_try>60:await self.calendar.refresh()
-            server_time=float((await self.broker.rpc({'time':1}))['time'])
+            self.phase='consulta do relógio da Deriv';server_time=float((await self.broker.rpc({'time':1}))['time'])
             if not math.isfinite(server_time) or abs(server_time-time.time())>10:self.halt('Relógio da VPS fora de sincronia. Confira NTP.');return
             ordered=assets[self.cursor:]+assets[:self.cursor];self.cursor=(self.cursor+1)%len(assets)
             for asset in ordered:
@@ -216,6 +224,7 @@ class Engine:
             reason=self.calendar.reason(asset.symbol,time.time())
             if reason:state['reason']=reason;return
         if state.get('last_candle')==int(server_time)//60*60-60:return
+        self.phase='histórico de '+asset.symbol
         raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+60<=server_time),key=lambda c:c.epoch)
         state['candles']=[c.model_dump() for c in rows[-100:]];state['analyzed_at']=time.time();required=custom.required if custom else config.slow*3+2
         if len(rows)<required:state['reason']='Histórico insuficiente para esta estratégia.';return
@@ -236,9 +245,9 @@ class Engine:
         if reason:state['reason']=reason;return
         scope,params=self.journal.scope();last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled') AND symbol=?"+scope,(asset.symbol,*params)).fetchone()[0]
         if last and time.time()-last<config.cooldown_seconds:state['reason']='Intervalo mínimo deste par em andamento.';return
-        await self.broker.balance()
+        self.phase='saldo antes da entrada de '+asset.symbol;await self.broker.balance()
         if not math.isfinite(self.broker.balance_value) or self.broker.balance_value<config.stake:state['reason']='Saldo insuficiente ou inválido.';self.halt(state['reason']);return
-        proposal=await self.broker.proposal(config,direction);ask,payout=float(proposal['ask_price']),float(proposal['payout'])
+        self.phase='proposta de '+asset.symbol;proposal=await self.broker.proposal(config,direction);ask,payout=float(proposal['ask_price']),float(proposal['payout'])
         if not all(math.isfinite(x) for x in (ask,payout)) or not 0<ask<=config.stake:state['reason']='Proposta inválida ou acima da entrada autorizada.';return
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.running:return
@@ -275,8 +284,13 @@ class Engine:
                 await self.cycle()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self.halt('Falha de conexão ou dados inesperados. Reconecte e confira as operações pendentes.')
+            except BrokerError as exc:
+                # A response refusing market data is not a lost connection. Keep
+                # the socket available to monitor known contracts, without resuming buys.
+                reason=str(exc)+' Novas entradas paradas; confira o par e as condições da conta.'
+                if self.running or self.reason!=reason:self.halt(reason)
+            except Exception as exc:
+                self.halt(f'Falha durante {self.phase} ({type(exc).__name__}). Entradas paradas; reconexão será tentada sem reiniciar compras.')
                 self.notify('connection','Conexão com a Deriv perdida. Novas entradas interrompidas; reconexão será tentada sem retomar compras.',key='disconnect:'+self.broker.account)
                 await self.broker.close()
                 self.reconnect_needed=True

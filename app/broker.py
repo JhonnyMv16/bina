@@ -16,6 +16,11 @@ class BrokerError(Exception):
     pass
 
 
+class BrokerRequestError(BrokerError):
+    """A correlated API refusal, not evidence of a broken WebSocket."""
+    pass
+
+
 def demo_url(url: str) -> str:
     return account_url(url,'demo')
 
@@ -105,7 +110,10 @@ class Deriv:
                 if data.get('error'):
                     code = str(data['error'].get('code', 'Desconhecido'))
                     safe = re.sub(r'[^A-Za-z0-9_-]', '', code)[:80]
-                    raise BrokerError('Deriv recusou a solicitação: '+safe)
+                    operation=next((key for key in ('ticks_history','active_symbols','time','balance','proposal','buy','proposal_open_contract') if key in payload),'solicitação')
+                    symbol=payload.get('ticks_history') or payload.get('underlying_symbol')
+                    context=' ('+symbol+')' if isinstance(symbol,str) and re.fullmatch(r'\w{2,30}',symbol) else ''
+                    raise BrokerRequestError(f'Deriv recusou {operation}{context}: {safe}.')
                 return data
 
     async def balance(self):
@@ -116,7 +124,30 @@ class Deriv:
 
     async def candles(self, symbol):
         data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest'})
-        return [Candle.model_validate(c) for c in data.get('candles', [])]
+        try:
+            rows=data['candles']
+            if not isinstance(rows,list):raise ValueError()
+            return [Candle.model_validate(c) for c in rows]
+        except (ValueError,TypeError,KeyError):
+            raise BrokerError('A Deriv retornou velas inválidas para o par selecionado. Novas entradas interrompidas.') from None
+
+    async def validate_symbols(self, symbols):
+        """Use the provider catalog; never guess or silently change a configured asset."""
+        data=await self.rpc({'active_symbols':'brief'})
+        rows=data.get('active_symbols') if isinstance(data,dict) else None
+        if not isinstance(rows,list) or not rows:
+            raise BrokerError('Catálogo de ativos indisponível. Não foi possível validar os pares antes de iniciar.')
+        catalog={code:row for row in rows if isinstance(row,dict)
+                 and isinstance(code:=row.get('underlying_symbol') or row.get('symbol'),str)}
+        for symbol in symbols:
+            if symbol not in catalog:
+                aliases=[code for code in catalog if isinstance(code,str) and
+                         (code.removeprefix('frx').casefold()==symbol.casefold() or code.casefold()==symbol.casefold())]
+                suggestion=' Código oficial: '+aliases[0]+'.' if len(aliases)==1 else ''
+                raise BrokerError(f'Par {symbol} não reconhecido pela Deriv (InvalidSymbol).'+suggestion+
+                                  ' Em Operações, carregue os pares da Deriv, selecione o código oficial e salve antes de iniciar.')
+            if catalog[symbol].get('is_trading_suspended') in (1,True,'1'):
+                raise BrokerError(f'Par {symbol} com negociação suspensa na Deriv. Desative esse par antes de iniciar.')
 
     async def proposal(self, config, direction):
         self.check_authorization()

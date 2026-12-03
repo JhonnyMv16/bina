@@ -32,7 +32,8 @@ function appendAsset(asset={}){
 }
 function updateOperationControls(s){
  $('operationFields').disabled=profile?.role!=='admin'||s.running||s.evaluating||s.unresolved>0||operationDraftMode!==s.mode||operationDraftAccount!==s.account;
- $('start').disabled=busy||s.running||s.evaluating||!s.connected||s.exposure.uncertain||operationsDirty||!s.operations.some(a=>a.enabled&&!a.cycle.stopped);$('connect').disabled=busy||s.running;$('stop').disabled=busy;
+ $('start').disabled=busy||s.running||s.evaluating||!s.connected||s.auth_expired||s.exposure.uncertain||operationsDirty||!s.operations.some(a=>a.enabled&&!a.cycle.stopped);
+ $('connect').hidden=s.connected;$('connect').disabled=busy||s.running||s.evaluating||s.connected||!s.configured||s.reconnecting;$('stop').disabled=busy;
  $('start').textContent=s.mode==='real'?'Iniciar operações REAIS':'Iniciar análise e entradas demo';
 }
 function fillPairSelector(id,assets,placeholder){
@@ -71,4 +72,19 @@ $('operationPlanForm')?.addEventListener('submit',async e=>{
  e.preventDefault();const assets=[];for(const card of $('assetsEditor').children){const asset={};for(const el of card.querySelectorAll('[name]'))asset[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;asset.allowed_hours=asset.allowed_hours.split(',').map(x=>Number(x.trim()));asset.min_payout/=100;assets.push(asset)}
  const button=e.target.querySelector('button[type=submit]');button.disabled=true;try{await api('operations?mode='+operationDraftMode+'&account='+encodeURIComponent(operationDraftAccount),'PUT',{assets});await loadOperationEditor();toast('Pares e estratégias salvos. Robô permanece parado.')}catch(err){toast(err.message)}finally{button.disabled=false;await refresh()}
 });
-$('loadCurrencySymbols')?.addEventListener('click',async e=>{e.target.disabled=true;try{const symbols=await api('symbols');$('currencyOptions').replaceChildren();for(const s of symbols.filter(s=>!s.suspended&&(s.market==='forex'||s.symbol?.startsWith('frx'))))$('currencyOptions').append(new Option(s.name,s.symbol));toast('Pares carregados. Confira a disponibilidade do contrato na sua conta.')}catch(err){toast(err.message)}finally{e.target.disabled=false}});
+$('loadCurrencySymbols')?.addEventListener('click',async e=>{
+ e.target.disabled=true;
+ try{
+  const symbols=(await api('symbols')).filter(s=>!s.suspended&&(s.market==='forex'||s.symbol?.startsWith('frx')));
+  $('currencyOptions').replaceChildren();for(const s of symbols)$('currencyOptions').append(new Option(s.name+' · '+s.symbol,s.symbol));
+  const corrections=[];
+  for(const input of $('assetsEditor').querySelectorAll('[name]')){
+   if(input.name!=='symbol'||symbols.some(s=>s.symbol===input.value))continue;
+   const alias=input.value.replace(/[^A-Za-z0-9_]/g,'').toLowerCase();if(!alias)continue;
+   const matches=symbols.filter(s=>s.symbol.toLowerCase()===alias||s.symbol.replace(/^frx/,'').toLowerCase()===alias);
+   if(matches.length===1){corrections.push(input.value+' → '+matches[0].symbol);input.value=matches[0].symbol}
+  }
+  if(corrections.length)draftChanged();
+  toast(corrections.length?'Códigos oficiais encontrados: '+corrections.join(', ')+'. Salve o plano antes de iniciar.':'Pares carregados. Use o código oficial exibido, por exemplo frxEURUSD.');
+ }catch(err){toast(err.message)}finally{e.target.disabled=false}
+});

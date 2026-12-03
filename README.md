@@ -135,7 +135,7 @@ O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não ho
 
 ## Operações: até cinco pares, estratégias próprias
 
-Em **Operações**, adicione até cinco pares e escolha explicitamente uma estratégia para cada um. Defina valor da entrada, vencimento e se o par está ativo. Salve antes de iniciar. O dashboard contém somente desempenho; controles, análises por par e contratos em aberto ficam em Operações. A biblioteca não escolhe mais uma estratégia padrão por modo.
+Em **Operações**, adicione até cinco pares e escolha explicitamente uma estratégia para cada um. Defina valor da entrada, vencimento e se o par está ativo. Use **Carregar pares da Deriv** para obter os códigos oficiais (por exemplo, **frxEURUSD** para EUR/USD). Aliases reconhecidos são corrigidos no rascunho; salve antes de iniciar. O backend valida os pares antes de ligar o motor e uma recusa InvalidSymbol não é tratada como queda de conexão. O botão Conectar fica oculto quando a conta já está conectada. O dashboard contém somente desempenho; controles, análises por par e contratos em aberto ficam em Operações. A biblioteca não escolhe mais uma estratégia padrão por modo.
 
 Em cada linha de **Operações**, configure **Meta de lucro deste par** e **Perda máxima líquida deste par**. Os valores usam o resultado líquido realizado (contratos liquidados) do ciclo daquele par. O resultado de EUR/USD não é somado ao de GBP/USD para decidir sua parada. Quantidade de entradas, perdas seguidas, pagamento mínimo, intervalo, horários e calendário também são individuais.
 

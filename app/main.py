@@ -113,7 +113,7 @@ async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.2.0'}
+async def health():return {'ok':True,'version':'3.2.1'}
 
 
 @app.get('/login')
@@ -208,7 +208,7 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='3.2.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.2.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
@@ -361,6 +361,7 @@ async def connect():
     e=app.state.engine
     async with e.gate:
         if e.running:raise ValueError('Pare o robô antes de reconectar.')
+        if e.connected and not e.broker.auth_expired:return {'connected':True,'already_connected':True}
         try:await e.broker.open()
         except BrokerError:
             e.notify('errors','Falha ao conectar à conta. Confira credenciais e rede.',key='connect-error:'+e.broker.account)

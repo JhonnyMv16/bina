@@ -25,6 +25,7 @@ for(const fixture of fixtures.pages){
  const ctx=vm.createContext({console,FormData:FormDataMock,Option:class extends Element{constructor(text,value){super('option',{value});this.textContent=text}},document:{getElementById:id=>ids[id]||null,createElement:tag=>new Element(tag),createTextNode:text=>{const e=new Element('#text');e.textContent=text;return e},createElementNS:(_,tag)=>new Element(tag),querySelectorAll:s=>s.startsWith('#')?(ids[s.split(' ')[0].slice(1)]?.querySelectorAll(s.split(' ')[1])||[]):root.querySelectorAll(s),addEventListener:(k,fn)=>events[k]=fn},window:{location:{pathname:fixture.path,origin:'https://bina.example',search:'',assign:url=>{redirect=url}},confirm:()=>true},setTimeout:()=>0,setInterval:()=>intervals++,fetch:async(url,opts)=>{
   calls.push({url,opts});let data;
   if(url==='/api/auth/me')data={id:1,username:'test',role:fixture.role};else if(url==='/api/status')data=status;
+  else if(url==='/api/symbols')data=[{symbol:'frxEURUSD',name:'EUR/USD',market:'forex',suspended:false},{symbol:'frxGBPUSD',name:'GBP/USD',market:'forex',suspended:false}];
   else if(url.startsWith('/api/analytics?'))data=fixtures.analytics;else if(url==='/api/strategies'&&opts.method==='GET')data=catalog;
   else if(url==='/api/operations')data={mode:'demo',account:'D',assets:status.operations};
   else if(url.startsWith('/api/operations?')&&opts.method==='PUT'){const body=JSON.parse(opts.body);assert.equal(body.assets.length,5);for(const a of body.assets){assert.equal(typeof a.profit_target,'number');assert.equal(typeof a.max_loss,'number');assert.ok(Array.isArray(a.allowed_hours));assert.ok(a.min_payout<=2);}status.operations=body.assets.map(a=>({...a,strategy:catalog.items.find(i=>i.id===a.strategy_id),cycle:{...fixtures.status.operations[0].cycle,profit_target:a.profit_target,max_loss:a.max_loss},analysis:{candles:[],reason:'Saved'}}));data={ok:true};}
@@ -53,7 +54,12 @@ for(const fixture of fixtures.pages){
   await ids.oauthAuthorize.events.click({target:ids.oauthAuthorize});assert.ok(redirect.startsWith('https://auth.deriv.com/oauth2/auth?'));
  }
  if(ids.operationFields){assert.equal(ids.operationFields.disabled,fixture.role!=='admin');assert.equal(ids.assetsEditor.children.length,2);
+  assert.equal(ids.connect.hidden,status.connected);assert.equal(ids.connect.disabled,true);
+  status.connected=false;status.configured=true;status.reconnecting=false;await vm.runInContext('refresh()',ctx);assert.equal(ids.connect.hidden,false);assert.equal(ids.connect.disabled,false);
+  status.connected=true;await vm.runInContext('refresh()',ctx);assert.equal(ids.connect.hidden,true);assert.equal(ids.connect.disabled,true);
   if(fixture.role==='admin'){
+   const symbol=ids.assetsEditor.children[0].querySelectorAll('[name]').find(f=>f.name==='symbol');symbol.value='EURUSD';
+   await ids.loadCurrencySymbols.events.click({target:ids.loadCurrencySymbols});assert.equal(symbol.value,'frxEURUSD');assert.equal(ids.start.disabled,true);assert.ok(ids.toast.textContent.includes('Salve o plano'));
    for(let i=0;i<6;i++)ids.addAsset.events.click();assert.equal(ids.assetsEditor.children.length,5);assert.equal(ids.start.disabled,true);
    const pairs=['frxUSDJPY','frxAUDUSD','frxEURJPY'];for(let i=2;i<5;i++){const fields=ids.assetsEditor.children[i].querySelectorAll('[name]');const strategy=fields.find(f=>f.name==='strategy_id');assert.equal(strategy.value,'','new rows must never choose a strategy by default');fields.find(f=>f.name==='symbol').value=pairs[i-2];strategy.value=i===4?fixtures.py.id:catalog.items[1].id;}
    await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(ids.assetsEditor.children.length,5);assert.equal(ids.start.disabled,false);assert.ok(calls.some(c=>c.url.startsWith('/api/operations?mode=demo&account=D')));
