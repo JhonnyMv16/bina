@@ -22,7 +22,7 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Instalação no aaPanel
 
-O passo a passo com **Python + Supervisor** e a alternativa **Docker Compose** estão em [docs/AAPANEL.md](docs/AAPANEL.md).
+O passo a passo com **Python + Supervisor** e a alternativa **Docker Compose** estão em [docs/AAPANEL.md](docs/AAPANEL.md). O guia também mostra como publicar o domínio com [Apache sem instalar Nginx](docs/AAPANEL.md#apache-sem-nginx) ou com [Nginx no Proxy Project](docs/AAPANEL.md#nginx-com-proxy-project).
 
 No terminal do aaPanel, após configurar acesso ao repositório privado:
 
@@ -55,7 +55,7 @@ docker compose ps
 curl http://127.0.0.1:18080/health
 ```
 
-A resposta deve conter `"ok":true`. Em seguida, crie no aaPanel um proxy reverso para `http://127.0.0.1:18080`, ative HTTPS no domínio e acesse `/login`. Se o proxy já existia usando a porta anterior, atualize o destino para 18080.
+A resposta deve conter `"ok":true`. Em seguida, configure o domínio com [Apache sem Nginx](docs/AAPANEL.md#apache-sem-nginx) ou [Nginx com Proxy Project](docs/AAPANEL.md#nginx-com-proxy-project), apontando para `http://127.0.0.1:18080`. Ative HTTPS e acesse `/login`. Se o proxy já existia usando a porta anterior, atualize o destino para 18080.
 
 Para trazer futuras alterações do GitHub e aplicar na instalação Docker, execute na mesma pasta do projeto:
 

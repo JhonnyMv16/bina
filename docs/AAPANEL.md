@@ -32,11 +32,11 @@ Se o aaPanel usa outro caminho de Python, substitua `python3.12` por esse caminh
 | Reinício automático | Ativado |
 | Usuário | Usuário sem privilégios com leitura do código e escrita em `data/` |
 
-Se usar o usuário `www`, dê a ele somente as permissões necessárias no projeto. Não use `chmod 777`. `.env` deve ter permissão 600 e pertencer ao usuário do processo, ou uma configuração equivalente de acesso restrito. `data/` deve ser gravável pelo processo e não servida pelo Nginx. A chave `data/app.key` é criada com permissão 600.
+Se usar o usuário `www`, dê a ele somente as permissões necessárias no projeto. Não use `chmod 777`. `.env` deve ter permissão 600 e pertencer ao usuário do processo, ou uma configuração equivalente de acesso restrito. `data/` deve ser gravável pelo processo e não servida pelo servidor web. A chave `data/app.key` é criada com permissão 600.
 
 5. Inicie o processo e confira o log. O serviço escuta em `127.0.0.1:18080`. A variável `PORT` pode alterar a porta na instalação Python, se necessário.
-6. Em **Website → Proxy Project** (ou proxy reverso do site), crie o subdomínio e direcione para `http://127.0.0.1:18080`. Ative certificado HTTPS e redirecionamento de HTTP para HTTPS.
-7. Preserve Host e encaminhe corretamente IP real/`X-Forwarded-Proto`; o arquivo `deploy/nginx-proxy.conf.example` mostra o trecho. O aplicativo confia no proxy local via configuração padrão do Uvicorn. Não confie em cabeçalhos de clientes externos diretamente. Limite uploads a 9 MB.
+6. Publique o subdomínio pelo servidor web já utilizado na VPS: siga [Apache sem Nginx](#apache-sem-nginx) ou [Nginx com Proxy Project](#nginx-com-proxy-project), ambos apontando para `http://127.0.0.1:18080`. Ative certificado HTTPS e redirecionamento de HTTP para HTTPS.
+7. Use a configuração correspondente ao seu servidor: exemplos em `deploy/apache-proxy.conf.example` e `deploy/nginx-proxy.conf.example`. O aplicativo confia no proxy local via configuração padrão do Uvicorn. Não confie em cabeçalhos de clientes externos diretamente. Limite uploads a 9 MB no site.
 8. Acesse `https://SEU-SUBDOMINIO/login`, faça login e configure suas contas/Telegram.
 
 `COOKIE_SECURE=true` é o padrão. Em acesso HTTP público, o cookie não será enviado e o login parecerá não persistir: resolva o HTTPS. Para testar localmente por túnel SSH, use temporariamente `COOKIE_SECURE=false` em uma instância isolada, restaurando `true` antes da exposição pública.
@@ -62,19 +62,101 @@ curl http://127.0.0.1:18080/health
 
 A resposta deve conter `"ok":true`. Se ainda estiver iniciando, consulte os logs abaixo e aguarde a inicialização antes de repetir a consulta. Se aparecer um erro de bind/porta ocupada, verifique o processo que já usa 18080 na VPS antes de iniciar.
 
-Depois crie o proxy reverso do domínio no aaPanel apontando para `http://127.0.0.1:18080`, ative HTTPS e abra `https://SEU-SUBDOMINIO/login`. O usuário inicial é `admin`, com a senha exibida pelo `configure.py`. App ID, token e IDs Deriv são cadastrados em **Contas e segurança** depois do login.
+Depois publique o domínio usando [Apache sem Nginx](#apache-sem-nginx) ou [Nginx com Proxy Project](#nginx-com-proxy-project), ambos apontando para `http://127.0.0.1:18080`. Ative HTTPS e abra `https://SEU-SUBDOMINIO/login`. O usuário inicial é `admin`, com a senha exibida pelo `configure.py`. App ID, token e IDs Deriv são cadastrados em **Contas e segurança** depois do login.
 
 Se o site já estava configurado para a porta anterior, altere o destino do proxy para **18080**. Não é necessário criar outro container ou outro banco.
 
 O aaPanel também permite importar `compose.yaml`; use a pasta completa como contexto de build e mantenha o `.env` nela. Os dados ficam no volume nomeado `robot_data`. Use um único serviço/worker.
 
-Crie o mesmo proxy HTTPS para `127.0.0.1:18080`. A porta publicada está limitada ao loopback da VPS. Não publique outra cópia do mesmo robô nem configure múltiplas réplicas. Não desative o bloqueio de instância.
+O Apache ou Nginx recebe o HTTPS do domínio e encaminha ao BINA em `127.0.0.1:18080`. A porta publicada está limitada ao loopback da VPS. Não publique outra cópia do mesmo robô nem configure múltiplas réplicas. Não desative o bloqueio de instância.
 
 Para consultar logs:
 
 ```bash
 docker compose logs --tail=100 robot
 ```
+
+## Publicar o domínio
+
+Escolha o servidor que sua VPS já utiliza. O BINA não exige Nginx. O menu **Proxy Project** do aaPanel é uma opção de Nginx; com Apache, configure o próprio site conforme abaixo. São duas formas de fazer proxy reverso, não formas de publicar a porta 18080 diretamente na internet.
+
+### Apache sem Nginx
+
+Este é o caminho para quem usa Apache e quer continuar com ele. O Docker/Python permanece rodando na porta local **18080**; somente o site do BINA recebe a configuração de encaminhamento. Não troque o servidor web dos outros sites.
+
+**1. Confira se o BINA responde na VPS.**
+
+```bash
+curl http://127.0.0.1:18080/health
+```
+
+Continue quando a resposta contiver `"ok":true`. Se não responder, resolva a inicialização do container/processo antes de configurar o domínio.
+
+**2. Crie o site normal no Apache.**
+
+No aaPanel, abra **Sites → Adicionar site** (em algumas versões, **Website → PHP Project → Add site**). Informe o domínio/subdomínio do BINA, já apontado ao IP da VPS, e selecione o tipo **estático/Static**. Não é necessário PHP nem criar banco MySQL.
+
+Use uma raiz pública separada, por exemplo `/www/wwwroot/bina-site`. Não use `/www/wwwroot/bina` como raiz pública: essa pasta contém código, `.env` e dados privados.
+
+**3. Ative o certificado SSL.**
+
+Nas configurações desse site, emita/instale o certificado e ative HTTPS. Faça isso antes de inserir o encaminhamento. Preserve os caminhos dos certificados e as configurações SSL geradas pelo aaPanel.
+
+**4. Confira os módulos do Apache.**
+
+Na instalação padrão do Apache do aaPanel:
+
+```bash
+/www/server/apache/bin/apachectl -M | grep -E 'proxy_module|proxy_http_module'
+```
+
+Os módulos `proxy_module` e `proxy_http_module` precisam aparecer. Se não aparecerem, habilite os módulos correspondentes no Apache instalado pelo aaPanel antes de continuar. Use a configuração desse Apache; não instale uma segunda cópia pelo gerenciador de pacotes do sistema. O caminho do executável pode variar em instalações personalizadas.
+
+**5. Insira o trecho no site HTTPS do BINA.**
+
+Abra **Sites → seu domínio do BINA → Configuração**. Preserve uma cópia da configuração atual para poder restaurá-la. Localize o bloco `<VirtualHost ...:443>` do domínio e coloque as linhas abaixo **dentro desse bloco**, antes de `</VirtualHost>` e **fora de qualquer `<Directory>`**. Não coloque em `.htaccess` e não substitua a configuração inteira.
+
+```apache
+ProxyRequests Off
+ProxyPreserveHost On
+
+ProxyPass "/.well-known/" "!"
+ProxyPass "/" "http://127.0.0.1:18080/"
+ProxyPassReverse "/" "http://127.0.0.1:18080/"
+```
+
+O trecho também está pronto para consulta em [deploy/apache-proxy.conf.example](../deploy/apache-proxy.conf.example). A exclusão de `/.well-known/` deve ficar antes do encaminhamento geral para manter os arquivos de validação/renovação do certificado atendidos pelo próprio site. Preserve os aliases/arquivos de validação SSL que o aaPanel já criou.
+
+A porta **443** pertence ao site HTTPS no Apache; **18080** pertence ao BINA na interface local. Não altere o Apache para escutar em 18080 e não mude as portas dos outros sites.
+
+**6. Valide antes de recarregar.**
+
+Use no terminal do aaPanel:
+
+```bash
+/www/server/apache/bin/apachectl -t &&
+/www/server/apache/bin/apachectl graceful
+```
+
+O primeiro comando deve retornar `Syntax OK`. O `&&` só permite a recarga se a validação passar. Se aparecer `Invalid command 'ProxyPass'` ou `ProxyPreserveHost`, volte à verificação dos módulos. Se houver erro de contexto, confira se o trecho está diretamente no VirtualHost correto. Não prossiga com a recarga enquanto houver erro; restaure a cópia do site se necessário.
+
+**7. Acesse o painel pelo domínio.**
+
+Abra `https://SEU-DOMINIO/login` (substitua pelo domínio criado), entre com o usuário inicial `admin` e a senha exibida pelo instalador. Se já alterou a senha no dashboard, use a senha atual. Também pode conferir a aplicação pelo domínio:
+
+```bash
+curl https://SEU-DOMINIO/health
+```
+
+O domínio deve responder com `"ok":true`, com certificado válido. Mantenha `COOKIE_SECURE=true`. Depois cadastre App ID, conta e PAT em **Contas e segurança** e configure os alertas na página **Telegram**.
+
+Esse procedimento usa proxy reverso nativo do Apache, **sem instalar Nginx e sem usar o menu Proxy Project**. Acesso sem qualquer proxy exigiria outra configuração de publicação e TLS diretamente no BINA; não é o modo descrito aqui.
+
+### Nginx com Proxy Project
+
+Para quem já usa Nginx, abra **Website → Proxy Project**, crie o domínio e use o destino `http://127.0.0.1:18080`. Ative o certificado SSL/HTTPS e o redirecionamento de HTTP para HTTPS. O exemplo [deploy/nginx-proxy.conf.example](../deploy/nginx-proxy.conf.example) mostra os cabeçalhos e o limite de upload.
+
+Se a VPS usa Apache, siga a seção anterior. Apache e Nginx não devem disputar o mesmo endereço/porta; não é necessário mudar a infraestrutura existente para publicar o BINA.
 
 ## Credenciais e conta real
 
@@ -180,5 +262,7 @@ Esse segundo comando não prova automaticamente ausência de compra; é uma decl
 - [aaPanel Python Project](https://www.aapanel.com/docs/Function/python.html)
 - [aaPanel Docker](https://www.aapanel.com/docs/Function/Docker.html)
 - [aaPanel Proxy Project](https://www.aapanel.com/docs/Function/proxy.html)
+- [Apache — guia de proxy reverso](https://httpd.apache.org/docs/2.4/howto/reverse_proxy.html)
+- [Apache — controle e validação com apachectl](https://httpd.apache.org/docs/2.4/programs/apachectl.html)
 - [Deriv API](https://developers.deriv.com/docs/)
 - [Telegram Bot API](https://core.telegram.org/bots/api)
