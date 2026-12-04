@@ -268,3 +268,8 @@ A atualização usa os mesmos comandos `git pull --ff-only origin main` e `docke
 Python com `DATA_PROTOCOL = 2` recebe o timeframe nativo, até 2.000 velas fechadas, contextos maiores e volume tipado quando fornecido. Scripts antigos continuam M1. JSON também aceita timeframes nativos na gramática atual. Gráfico OHLC mostra médias declaradas e sinais confirmados; backtest M1 agrega só candles completos e usa contextos sem dados futuros. [Contrato e limitações](docs/OHLCV.md).
 
 O feed Deriv integrado não fornece volume documentado; scripts que o exijam são bloqueados com explicação. Não há promessa de executar qualquer formato, dependência ou algoritmo sem adaptação. O exemplo SMA M15 disponível na Biblioteca é explicitamente sem H1 e não substitui a estratégia completa com confirmação de volume. Dados, credenciais e planos anteriores são preservados. Atualize web e strategy-runner juntos com Docker Compose; porta/Apache permanecem.
+
+
+## Groq e conferência da análise (3.7.1)
+
+A página Inteligência artificial inclui Groq, com chave criptografada separada e modelo inicial openai/gpt-oss-20b. Testar IA verifica conexão com dados artificiais; o painel recolhido Conferir análise com candles da corretora permite escolher uma operação de conta conectada e Analisar sem operar. Mostra direção, motivo e origem de 100 candles M1 fechados, sem salvar/habilitar/comprar. O plano gratuito tem cotas e depende do provedor; não há fallback pago. Veja [configuração, testes e limitações](docs/IA.md#groq-e-prévia-com-candles-da-corretora-371).

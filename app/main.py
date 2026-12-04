@@ -5,6 +5,7 @@ import csv
 import fcntl
 import io
 import json
+import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -25,7 +26,7 @@ from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES
 from .python_strategy import PythonStrategy
-from .market_data import backtest_market,MarketDataError
+from .market_data import backtest_market,MarketDataError,closed_series
 from .operations import OperationPlan,LimitsInput,AssetOperation,MAX_ASSETS
 from .fleet import Fleet,account_key as trading_key
 from .validation import CapacityConflict,field_errors
@@ -134,7 +135,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.7.0'}
+async def health():return {'ok':True,'version':'3.7.1'}
 
 
 @app.get('/login')
@@ -233,7 +234,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.7.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.7.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -522,6 +523,36 @@ async def ai_save(data:AIInput):
 @app.post('/api/ai/test',dependencies=[Depends(administrator)])
 async def ai_test(data:AIInput):
     return await app.state.ai.test(data)
+
+
+@app.post('/api/ai/preview',dependencies=[Depends(administrator)])
+async def ai_preview(data:AIInput,account_key:str=Query(...,min_length=1,max_length=64),symbol:str=Query(...,min_length=1,max_length=40)):
+    advisor=app.state.ai
+    draft=advisor.resolve_config(data)
+    if not draft['key_encrypted']:raise ValueError('Informe a chave do provedor escolhido antes de analisar candles reais.')
+    advisor.check_budget(advisor.config())
+    e=app.state.fleet.resolve(account_key)
+    # Only the selected account's configured market; never connect/start/buy here.
+    async with e.gate:
+        asset=e.operations.asset(symbol)
+        if not e.connected or not e.broker.authenticated:raise ValueError('Conecte esta conta em Multicontas antes de analisar candles reais.')
+        try:
+            async with asyncio.timeout(8):
+                server_time=float(await e.broker.server_time())
+                if not math.isfinite(server_time) or abs(server_time-time.time())>10:raise ValueError('Relógio fora de sincronia. Confira a conexão e o NTP antes de analisar.')
+                cutoff=int(server_time)//60*60
+                rows=closed_series(await e.broker.candles(asset.symbol),60,100,cutoff)
+                reason=e.broker.health_reason()
+                if reason:raise ValueError('Conexão indisponível para análise: '+reason)
+                if not 0<=time.time()-cutoff<=70:raise ValueError('Os candles ficaram desatualizados durante a consulta. Tente novamente.')
+        except BrokerError:raise ValueError('Não foi possível consultar candles válidos desta conta. Verifique a conexão em Multicontas.') from None
+        except TimeoutError:raise ValueError('Consulta de candles excedeu o tempo. Nenhuma chamada de IA ou entrada foi enviada.') from None
+        snapshot={'preview':True,'provider':getattr(e.broker,'provider','deriv'),'symbol':asset.symbol,
+            'timeframe_seconds':60,'expiry_minutes':asset.duration_minutes,'closed_at':cutoff,
+            'note':'Prévia manual de análise de candles fechados, sem autorização para executar ordens. Volume não é fornecido neste payload; não o presuma.',
+            'columns':['epoch','open','high','low','close'],
+            'candles':[[c.epoch,c.open,c.high,c.low,c.close] for c in rows]}
+    return await app.state.ai.test(data,market=snapshot)
 
 
 @app.get('/api/operations',dependencies=[Depends(authenticated)])

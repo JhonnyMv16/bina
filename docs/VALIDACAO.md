@@ -41,3 +41,12 @@ robot.sqlite3, app.key, .env, contas, estratégias, ciclos e ordens Deriv são p
 Novas regressões cobrem protocolo legado sem reinterpretação de constantes próprias, timeframe nativo M15, H1 fechado/as-of, histórico insuficiente/duplicado/desalinhado/com lacunas, janela atrasada, volume ausente/real/tick/zero/negativo/inválido, escopo de volume só no H1, agregação CSV causal e preservação dos preços, metadados incompatíveis, payload acima de 480 velas no worker isolado e bloqueio por requisito não atendido. A intenção continua persistida antes da compra simulada e não há repetição por minuto dentro do M15.
 
 A validação de interface inclui candles OHLC, duas médias, marcador de sinal e rótulo M15. Não se declara lucro, aumento comprovado de acertos, execução autenticada na Deriv/CasaTrade ou disponibilidade de volume onde a fonte não o fornece. O exemplo SMA20/SMA99 M15 está explicitamente rotulado sem H1 e não é a estratégia completa com confirmação de preço/volume ainda indefinida. Confira o resultado definitivo do commit na aba Actions.
+
+
+## Revisão 3.7.1 — Groq e prévia de análise
+
+Regressões com API Groq interceptada verificam o protocolo Chat Completions, chave em cabeçalho sem vazamento, modelo com slash, JSON Schema estrito, os 100 candles exatos, CALL/PUT/NONE, recusa/tool/saída incompleta/campos extras, erros sanitizados e ausência de retries. Chaves e hashes permanecem específicos por provedor; consulta de trading usa as guardas existentes e intenção persistida antes de compra simulada, sem duplicação.
+
+Testes HTTP da prévia validam seleção explícita, admin/CSRF, candle aberto descartado, volume não presumido, histórico insuficiente/com lacunas/antigo, relógio, saúde da conexão e ausência de chamada à IA quando dados são inválidos. A prévia retorna motivo/evidências sem salvar, iniciar ou comprar e compartilha cooldown/cota. O navegador testa selecionar Groq, modelo/chave/link, diagnóstico e prévia com APIs interceptadas em desktop/celular.
+
+Não houve acesso à VPS, chave Groq fornecida, consulta autenticada ao provedor, ordem ou Telegram real. Portanto, não se declara confirmação autenticada da análise na instalação do usuário nem rentabilidade. O painel permite completar essa conferência com a própria chave e dados da corretora, sem entradas. Confira a execução do commit em Actions.

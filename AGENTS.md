@@ -90,3 +90,8 @@ Leia docs/OHLCV.md. Python novo exige DATA_PROTOCOL=2 para interpretar TIMEFRAME
 Somente candles fechados, alinhados, ordenados, únicos, recentes e com janela contínua. Native context end fica fixado no fechamento da decisão principal, não na hora posterior ao await. Nunca passar H1 em formação. Volume ausente é None; exige tipo real/tick explícito. Deriv Options declara volume indisponível; não inferir por OHLC, tamanho de candle ou outra corretora/OTC. Falta de requisito bloqueia entrada com motivo legível.
 
 Até 2.000 barras principais, três contextos, 4.000 barras somadas; payload do runner até 2 MB; manter isolamento anterior. O timeframe controla cadência e identificação da vela, não a duração do contrato. Não ampliar janela de 12 s, limites financeiros, confirmação real ou desbloquear compra incerta. CSV continua M1: agregar somente grupos completos/as-of, somando volume só quando todas as partes têm o mesmo tipo. Gráfico/markers são sinais, não confirmação de ordem.
+
+
+## IA Groq e prévia (3.7.1)
+
+Leia docs/IA.md ao alterar a IA. Groq usa endpoint fixo Chat Completions e JSON Schema estrito; preserve chaves separadas, sem fallback/retry pago. Modelos com slash pertencem somente ao Groq. Preview /api/ai/preview é admin/CSRF e exige account_key/par cadastrado, conta conectada, relógio/saúde e 100 M1 fechados validados da própria corretora; não conecta, inicia, propõe ou compra. Use o gate só na coleta. Chamada manual compartilha cota salva/cooldown/lock com diagnóstico; nunca alimentar sua resposta no motor. Não confundir prova de protocolo/dados transmitidos com análise correta ou lucro. Sem chave e resposta autenticada, relate esse limite claramente.

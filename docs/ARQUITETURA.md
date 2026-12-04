@@ -167,3 +167,10 @@ browser-agent é container independente com Chromium iniciado sob demanda, perfi
 Engine deriva agendamento/idade/deduplicação do timeframe principal; contextos maiores nunca passam do cutoff da decisão. Ausência/dado inválido bloqueia a avaliação; capacidade incompatível bloqueia o início. O runner recebe dados públicos validados, até 2.000 principais e 4.000 totais declarados, em payload limitado a 2 MB; isolamento CPU/memória/rede continua. Health informa a capacidade para evitar rodar scripts grandes em runner antigo.
 
 Gráfico renderiza OHLC e médias SMA/EMA estáticas dos metadados, com setas de sinais observados (não ordens). Cálculos do script continuam fora do web. Backtest usa CSV M1 e agrega causalmente para o timeframe da estratégia, mantendo resolução de expiração em minutos e limite de chamadas/tempo. Contrato completo em docs/OHLCV.md.
+
+
+## Groq e prévia somente de análise (3.7.1)
+
+AIAdvisor mantém protocolos distintos para OpenAI Responses, Gemini generateContent e Groq Chat Completions. Chaves, versões, quota e bloqueio permanecem separados por provedor/assinatura e compartilhados na instalação. Groq usa JSON Schema estrito, escolha única terminada em stop e validação local; nenhuma resposta livre/ferramenta autoriza ordens. Modelo com slash só é aceito no Groq.
+
+/api/ai/preview é admin/CSRF, resolve account_key e operação explícitos, coleta e valida 100 M1 fechados no gate da conta e libera o gate antes da IA. Nunca conecta/inicia/propõe/compra. AIAdvisor.test recebe snapshot interno opcional, compartilha lock/quota/cooldown com o diagnóstico e devolve decisão e evidências somente na prévia. Rascunho não muda configuração/estado do motor. Detalhes em docs/IA.md.
