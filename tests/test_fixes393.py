@@ -79,6 +79,15 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.history.call_count,count)
         with patch('app.engine.time.time',return_value=NOW+5):await self.e.cycle();await self.e.cycle()
         self.assertEqual(self.b.buys,1);self.assertFalse(self.e.analysis['frxEURUSD'].get('data_waiting',False))
+    async def test_retry_delayed_past_window_reports_wait_and_recovers_next_bar(self):
+        original=self.b.history;self.b.history=AsyncMock(side_effect=BrokerDataError('OHLC inválido'))
+        with patch('app.engine.time.time',return_value=NOW+2):await self.e.start(symbol='frxEURUSD');await self.e.cycle()
+        count=self.b.history.call_count;self.b.history.side_effect=original
+        with patch('app.engine.time.time',return_value=NOW+10):await self.e.cycle()
+        self.assertEqual(self.b.history.call_count,count);self.assertIn('próxima vela',self.e.analysis['frxEURUSD']['reason']);self.assertTrue(self.e.running)
+        self.b.now=NOW+900
+        with patch('app.engine.time.time',return_value=NOW+902):await self.e.cycle()
+        self.assertEqual(self.b.buys,1)
     async def test_expired_window_waits_next_bar_and_manual_stop_cancels_retry(self):
         original=self.b.history
         self.b.history=AsyncMock(side_effect=BrokerDataError('OHLC inválido'))

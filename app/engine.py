@@ -280,6 +280,7 @@ class Engine:
         count=state.get('data_retry_count',0)+1 if state.get('data_error_bar')==close_at else 1
         state.update(data_waiting=True,data_retry_count=count,data_error_bar=close_at,signal=None,timeframe_seconds=period)
         retry=0<=time.time()-close_at<9 and count<3
+        state['data_window_closed']=not retry
         state['data_retry_at']=time.time()+3 if retry else close_at+period
         state['reason']=str(exc)+(' Nova coleta automática em 3 segundos; nenhuma entrada enviada.' if retry else ' Aguardando próxima vela para nova coleta automática; nenhuma entrada enviada.')
         if state.get('data_logged_bar')!=close_at:
@@ -304,6 +305,9 @@ class Engine:
         if state.get('last_candle')==close_at-period:return
         fetch_bar=int(server_time)//period
         if state.get('fetch_bar')==fetch_bar:
+            if state.get('data_waiting') and time.time()-close_at>=9 and not state.get('data_window_closed'):
+                state['data_window_closed']=True;state['data_retry_at']=close_at+period
+                state['reason']='Janela desta entrada encerrada após erro de OHLC. Aguardando próxima vela para nova coleta automática.'
             if not (state.get('data_waiting') and time.time()>=state.get('data_retry_at',0) and 0<=time.time()-close_at<9 and state.get('data_retry_count',0)<3):return
         state['fetch_bar']=fetch_bar
         self.phase='histórico de '+asset.symbol
