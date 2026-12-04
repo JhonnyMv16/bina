@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field,field_validator
 
 
 class AccountInput(BaseModel):
@@ -26,6 +26,15 @@ class TelegramInput(BaseModel):
     errors: bool=True
     connection: bool=True
     limits: bool=True
+
+    @field_validator('token','chat_id',mode='before')
+    @classmethod
+    def strip_paste(cls,value):return value.strip() if isinstance(value,str) else value
+
+
+class TelegramError(ValueError):
+    def __init__(self,message,*,permanent=False,retry_after=0):
+        super().__init__(message);self.permanent=permanent;self.retry_after=retry_after
 
 
 class Vault:
@@ -89,24 +98,52 @@ class Telegram:
             (time.time(),category,key,message[:4000],c['chat_id']))
         self.journal.db.commit()
 
-    async def _send(self,message):
+    async def _call(self,method,payload=None,require_enabled=True):
         c=self.config()
-        if not c.get('enabled') or not c.get('token_encrypted') or not c.get('chat_id'):
-            raise ValueError('Ative e salve a configuração do Telegram primeiro.')
+        if (require_enabled and not c.get('enabled')) or not c.get('token_encrypted') or not c.get('chat_id'):
+            raise ValueError('Salve o token do bot e o destino do Telegram. Ative alertas para envios automáticos.')
         token=self.vault.decrypt(c['token_encrypted'])
         try:
             async with httpx.AsyncClient(timeout=10,follow_redirects=False) as client:
-                r=await client.post(f'https://api.telegram.org/bot{token}/sendMessage',
-                    json={'chat_id':c['chat_id'],'text':message[:4000]})
-                if r.status_code!=200 or r.json().get('ok') is not True:
-                    raise ValueError('Envio recusado.')
+                r=await client.post(f'https://api.telegram.org/bot{token}/{method}',json=payload or {})
+            try:data=r.json()
+            except ValueError:data={}
+            if r.status_code!=200 or not isinstance(data,dict) or data.get('ok') is not True:
+                code=data.get('error_code',r.status_code) if isinstance(data,dict) else r.status_code
+                description=str(data.get('description','')).lower() if isinstance(data,dict) else ''
+                if code in (401,404):raise TelegramError('Telegram recusou o token do bot. Copie o token completo do BotFather, sem URL; se foi revogado, gere outro e salve.',permanent=True)
+                if code==429:
+                    try:delay=max(1,min(3600,int(data.get('parameters',{}).get('retry_after',60))))
+                    except (ValueError,TypeError,AttributeError):delay=60
+                    raise TelegramError(f'Telegram limitou os envios. Aguarde {delay} segundos antes de tentar novamente.',retry_after=delay)
+                if 'chat not found' in description or 'peer_id_invalid' in description:
+                    raise TelegramError('Destino não encontrado pelo bot. Conversa privada exige Chat ID numérico e /start enviado ao seu bot; @usuário pessoal não serve. Para grupo/canal, adicione o bot e confira o ID.',permanent=True)
+                if code==403 or 'not enough rights' in description or 'administrator' in description:
+                    raise TelegramError('O bot não tem permissão para enviar neste destino. Desbloqueie-o e envie /start; em grupos/canais, adicione o bot e conceda permissão de publicação.',permanent=True)
+                if 'migrat' in description:
+                    raise TelegramError('O grupo foi migrado para supergrupo. Atualize o Chat ID para o novo identificador -100… e salve novamente.',permanent=True)
+                raise TelegramError('Telegram recusou a solicitação. Confira o destino salvo, inicie a conversa com /start e use Verificar configuração.',permanent=code==400)
             self.last_error=''
+            return data.get('result',{})
+        except TelegramError as exc:
+            self.last_error=str(exc);raise
+        except httpx.TimeoutException:
+            self.last_error='Tempo de resposta do Telegram esgotado. Confira a internet, DNS e saída HTTPS (porta 443) da VPS; isso não confirma erro no token.'
+            raise TelegramError(self.last_error) from None
         except Exception:
-            self.last_error='Falha ao enviar pelo Telegram. Confira token, Chat ID, /start e conexão da VPS.'
-            raise ValueError(self.last_error) from None
+            self.last_error='A VPS não conseguiu consultar api.telegram.org. Confira DNS, certificado e acesso de saída HTTPS na porta 443. Nenhum token ou detalhe bruto foi exposto.'
+            raise TelegramError(self.last_error) from None
+
+    async def _send(self,message):
+        return await self._call('sendMessage',{'chat_id':self.config().get('chat_id'),'text':message[:4000]})
+
+    async def check(self):
+        await self._call('getMe',require_enabled=False)
+        chat=await self._call('getChat',{'chat_id':self.config().get('chat_id')},require_enabled=False)
+        return {'ok':True,'chat_type':chat.get('type',''),'message':'Token validado e destino localizado. O teste de envio confirma a permissão de publicação.'}
 
     async def test(self):
-        await self._send('Robô Deriv: teste de alertas recebido. Esta mensagem não envia nenhuma operação.')
+        await self._call('sendMessage',{'chat_id':self.config().get('chat_id'),'text':'Robô Deriv: teste de alertas recebido. Esta mensagem não envia nenhuma operação.'},require_enabled=False)
         self.journal.log('Mensagem de teste enviada ao Telegram.')
 
     async def deliver_one(self):
@@ -119,6 +156,9 @@ class Telegram:
         try:
             await self._send(row['message'])
             status,retry='sent',0
+        except TelegramError as exc:
+            status='failed' if exc.permanent or row['attempts']>=4 else 'queued'
+            retry=time.time()+max(exc.retry_after,min(300,5*2**row['attempts']))
         except ValueError:
             status='failed' if row['attempts']>=4 else 'queued'
             retry=time.time()+min(300,5*2**row['attempts'])

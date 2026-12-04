@@ -23,6 +23,8 @@ from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES
 from .python_strategy import PythonStrategy
 from .operations import OperationPlan,LimitsInput,AssetOperation
+from .validation import CapacityConflict,field_errors
+from .ai_strategy import AIAdvisor,AIInput
 from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
 from .deriv_auth import DerivLink,PATInput,OAuthInput,SelectionInput,discover_accounts,CALLBACK,FLOW_COOKIE
 
@@ -66,7 +68,8 @@ async def lifespan(app):
     app.state.auth=Auth(journal)
     app.state.deriv_link=DerivLink(journal,vault,app.state.auth)
     app.state.telegram=Telegram(journal,vault)
-    app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL',''),automatic=True,journal=journal),app.state.telegram)
+    app.state.ai=AIAdvisor(journal,vault)
+    app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL',''),automatic=True,journal=journal),app.state.telegram,ai=app.state.ai)
     journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
     tasks=[asyncio.create_task(app.state.engine.run()),asyncio.create_task(app.state.telegram.run())]
     try: yield
@@ -105,15 +108,23 @@ async def broker_error(request,exc):return JSONResponse({'detail':str(exc)},stat
 
 
 @app.exception_handler(ValueError)
-async def bad_value(request,exc):return JSONResponse({'detail':str(exc)[:400]},status_code=400)
+async def bad_value(request,exc):
+    if isinstance(exc,CapacityConflict):
+        field='max_open_stake' if request.url.path=='/api/limits' else 'stake'
+        return JSONResponse({'detail':str(exc),'field_errors':[{'field':field,'message':str(exc)}]},status_code=400)
+    return JSONResponse({'detail':str(exc)[:400]},status_code=400)
 
 
 @app.exception_handler(RequestValidationError)
-async def invalid_fields(request,exc):return JSONResponse({'detail':'Parâmetros inválidos. Confira os campos e intervalos.'},status_code=422)
+async def invalid_fields(request,exc):
+    if request.url.path.startswith(('/api/operations','/api/limits','/api/settings','/api/telegram','/api/ai')):
+        errors=field_errors(exc.errors(),telegram=request.url.path.startswith('/api/telegram'))
+        return JSONResponse({'detail':' '.join(e['message'] for e in errors[:3]),'field_errors':errors},status_code=422)
+    return JSONResponse({'detail':'Parâmetros inválidos. Confira os campos e intervalos.'},status_code=422)
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.3.0'}
+async def health():return {'ok':True,'version':'3.4.0'}
 
 
 @app.get('/login')
@@ -122,6 +133,7 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 
 @app.get('/')
 @app.get('/settings')
+@app.get('/ai')
 @app.get('/telegram')
 @app.get('/users')
 @app.get('/profile')
@@ -208,9 +220,10 @@ async def status():
     e=app.state.engine
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='3.3.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.4.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
+        reconnection=e.reconnection(),
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -386,6 +399,20 @@ async def economic_calendar():
     return app.state.engine.calendar.status()
 
 
+class ReconnectionInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    auto_resume:bool=True
+
+
+@app.put('/api/reconnection',dependencies=[Depends(administrator)])
+async def reconnection_save(data:ReconnectionInput):
+    e=app.state.engine
+    e.journal.save_integration('reconnection',data.model_dump())
+    if not data.auto_resume:e.resume_plan=None;e.stop_generation+=1
+    e.journal.log('Retomada após reconexão '+('ativada para entradas previamente autorizadas.' if data.auto_resume else 'desativada.'))
+    return e.reconnection()
+
+
 @app.put('/api/settings',dependencies=[Depends(administrator)])
 async def settings(config:Settings):
     e=app.state.engine
@@ -400,6 +427,19 @@ async def settings(config:Settings):
 def strategy_idle(engine):
     if engine.running or engine.evaluating or engine.journal.unresolved():
         raise ValueError('Pare o robô e aguarde a liquidação/conferência e a avaliação histórica antes de alterar estratégias.')
+
+
+@app.get('/api/ai',dependencies=[Depends(administrator)])
+async def ai_config():return app.state.ai.public()
+
+
+@app.put('/api/ai',dependencies=[Depends(administrator)])
+async def ai_save(data:AIInput):
+    e=app.state.engine
+    async with e.gate:
+        strategy_idle(e);app.state.ai.save(data);e.reset_analysis()
+        e.journal.log('Configuração da IA atualizada no painel. Nenhuma consulta ou compra foi enviada ao salvar.')
+    return app.state.ai.public()
 
 
 @app.get('/api/operations',dependencies=[Depends(authenticated)])
@@ -580,6 +620,7 @@ async def old_strategy_selection(mode:Literal['demo','real']):raise HTTPExceptio
 @app.get('/api/strategies/{strategy_id}/source',dependencies=[Depends(administrator)])
 async def strategy_source(strategy_id:str):
     strategy=app.state.engine.strategies.get(strategy_id)
+    if getattr(strategy,'kind','')=='ai':raise ValueError('A IA é configurada na página Inteligência artificial; não é um script JSON/Python para download.')
     if strategy is None:raise ValueError('A integrada está implementada em app/core.py. Baixe o arquivo base para criar uma versão própria.')
     return Response(strategy.text,media_type='text/x-python' if strategy.kind=='python' else 'application/json',headers={'Content-Disposition':'attachment; filename=estrategia.'+('py' if strategy.kind=='python' else 'json')})
 
@@ -638,6 +679,10 @@ async def telegram_save(data:TelegramInput):
 async def telegram_test():await app.state.telegram.test();return {'ok':True}
 
 
+@app.post('/api/telegram/check',dependencies=[Depends(administrator)])
+async def telegram_check():return await app.state.telegram.check()
+
+
 @app.post('/api/backtest',dependencies=[Depends(authenticated)])
 async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(0.8)):
     raw=await file.read(8_000_001)
@@ -647,6 +692,7 @@ async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(
         strategy_idle(e)
         asset=e.operations.asset(symbol);config=asset.config(e.journal.config());mode=e.broker.mode;account=e.broker.account
         identifier=asset.strategy_id;custom=e.strategies.get(identifier)
+        if getattr(custom,'kind','')=='ai':raise ValueError('A estratégia por IA não possui backtest CSV offline. Valide em demo; esta página não envia consultas pagas ao provedor.')
         metadata=e.strategies.metadata(identifier,config)
         e.evaluating=True
     try:

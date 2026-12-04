@@ -18,7 +18,7 @@ Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Ope
 - Até cinco pares, com início/parada individual, formulário limpo após salvar, estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Meta de lucro, perda máxima líquida, número de entradas e perdas seguidas individuais por ciclo de cada par.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
-- Reconexão automática, sem retomar compras sozinha. Monitoramento de saldo/conexão também com o motor parado.
+- Reconexão automática com retomada controlada dos pares anteriormente autorizados, configurável no painel. Monitoramento de saldo/conexão também com o motor parado.
 - Página Telegram: ativar categorias, cadastrar bot e chat, enviar teste e consultar estado das entregas.
 - Fila de notificações persistente, até cinco tentativas, independente do motor de operações.
 - Exportação CSV, avaliação histórica por arquivo e relatório JSON.
@@ -147,7 +147,7 @@ A próxima entrada exige `resultado líquido do ciclo − valor aberto do par �
 
 Na troca de conta, o painel informa se a conta real ainda não foi vinculada. Se houver análises ativas e nenhum contrato pendente, pede confirmação para pará-las antes de trocar. Contratos abertos/incertos bloqueiam a troca. O BINA não ativa uma conta na Deriv: o provedor precisa retornar uma conta real de opções no OAuth e autorizar esse produto. Selecionar conta não inicia compras.
 
-Na atualização, dados, planos, limites, histórico, usuários e chave são preservados. O motor reinicia parado. A lista de moedas em análise é temporária e nunca é retomada automaticamente após falha, reconexão ou reinício.
+Na atualização, dados, planos, limites, histórico, usuários e chave são preservados. O motor reinicia parado. A lista de moedas em análise é temporária: reiniciar a aplicação não retoma nada. Falhas transitórias de conexão podem retomar os pares anteriormente autorizados, conforme a preferência de reconexão e os controles abaixo.
 
 ## Adicionar estratégias JSON ou Python
 
@@ -211,3 +211,19 @@ bash -n deploy/start.sh deploy/prepare-aapanel.sh
 ```
 
 Há testes de autenticação, separação demo/real, estatísticas, fila Telegram e regras de execução. Não utilizam tokens reais nem enviam operações ou mensagens reais. O workflow do GitHub inclui build Docker e testes; confirme o resultado da execução na aba Actions.
+
+## Reconexão, validação e Telegram (3.4)
+
+Em Operações, **Retomar análises e entradas autorizadas após falha temporária de conexão** vem ativado conforme solicitado, e pode ser desligado. Uma falha de relógio/rede suspende entradas e guarda somente os pares antes ativos. Ao reconectar, o BINA consulta contratos e confere conta, tipo, moeda, configuração, orçamento e limites antes de retomar. Não reinicia ciclo, não liga pares novos e não reenvia compra perdida. Parada manual, compra incerta, configuração alterada ou meta/perda atingida impedem retomada. Reiniciar a VPS/aplicação exige início manual.
+
+O salvamento informa campo, valores conflitantes e onde corrigir, com aviso persistente no formulário. Entrada precisa caber tanto na perda máxima individual quanto na capacidade compartilhada em aberto. A meta de lucro é independente; aumentá-la não aumenta esses limites. Exemplo de validação: entrada 10,00 com capacidade 5,00 não é aceita até o usuário reduzir a entrada ou revisar Capacidade da conta; o sistema não muda riscos sozinho. Cadastro e edição usam as mesmas regras.
+
+Antes de iniciar, o BINA consulta os vencimentos CALL/PUT retornados para cada ativo. Na consulta pública de EUR/AUD desta entrega, 5 minutos foram recusados e o mínimo retornado foi 15 minutos; a cotação de 15 minutos foi aceita. Isso não garante os mesmos produtos/condições em toda conta ou ocasião. Novos formulários sugerem 15 minutos; configurações existentes não são reescritas.
+
+No Telegram, **Verificar configuração sem enviar** salva o formulário e consulta token/destino sem mensagem. **Salvar e enviar teste** usa os dados preenchidos, mesmo com alertas automáticos desligados. Para envio automático, marque Ativar alertas. Chat privado precisa de ID numérico e /start enviado ao bot; @usuário pessoal não equivale a Chat ID. Grupo/canal precisa do bot e de permissão de publicação. Erros distinguem token, destino, permissão, limite de frequência e rede, sem expor token/resposta bruta. HTTP 429 respeita retry_after; falhas definitivas não repetem cinco vezes inutilmente.
+
+## Inteligência artificial opcional
+
+A página **Inteligência artificial** configura chave de API OpenAI, modelo, orientação e máximo de chamadas por dia. IA fica desativada até configurar e habilitar. Depois escolha **Análise por IA** como estratégia da moeda em Operações e valide em demo. A IA recebe 100 velas OHLC fechadas e sugere alta, baixa ou aguardar; o BINA controla valores e compras. Não precisa de capturas de tela.
+
+O uso da API pode gerar cobrança; o limite de chamadas inclui tentativas e não é um teto exato em dinheiro. Timeout, quota, recusa, resposta inválida/incompleta ou entrada atrasada impedem a compra. IA não comprova lucro. Não há backtest CSV offline de IA nesta entrega nem chamadas pagas ao abrir/salvar o painel. Veja [docs/IA.md](docs/IA.md).

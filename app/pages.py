@@ -16,6 +16,7 @@ PAGES=(
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
     ('/activity','activity','Diário do sistema','Eventos recentes, falhas e mudanças administrativas.',False,'Análise'),
     ('/settings','settings','Contas Deriv','Credenciais separadas para demonstração e conta real.',True,'Administração'),
+    ('/ai','ai','Inteligência artificial','Configure a análise experimental das velas por IA.',True,'Administração'),
     ('/telegram','telegram','Alertas Telegram','Preferências e histórico de entrega dos alertas.',True,'Administração'),
     ('/users','users','Usuários','Cadastro, perfis e gerenciamento dos acessos.',True,'Administração'),
     ('/profile','profile','Minha senha','Altere sua senha de acesso à plataforma.',False,'Minha conta'),

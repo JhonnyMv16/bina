@@ -7,6 +7,7 @@ import re
 import time
 from .core import ema
 from .python_strategy import PythonStrategy
+from .ai_strategy import AI_ID,AIMarker,ai_metadata
 
 BUILTIN='builtin:ema-rsi'
 MAX_BYTES=48_000
@@ -139,6 +140,7 @@ class StrategyStore:
 
     def get(self,identifier):
         if identifier==BUILTIN:return None
+        if identifier==AI_ID:return AIMarker()
         row=self.db.execute('SELECT source,sha256,kind FROM strategies WHERE id=?',(identifier,)).fetchone()
         if not row:raise ValueError('Estratégia não encontrada. Selecione uma estratégia válida.')
         strategy=(PythonStrategy if row['kind']=='python' else Strategy).parse(row['source'].encode())
@@ -146,13 +148,14 @@ class StrategyStore:
         return strategy
 
     def metadata(self,identifier,config):
+        if identifier==AI_ID:return ai_metadata(self.journal)
         strategy=self.get(identifier)
         if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,format='builtin',description='EMA configurável e RSI simples de 14 períodos. Experimental.')
         return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'])
 
     def list(self):
         config=self.journal.config()
-        return [self.metadata(BUILTIN,config)]+[{**self.metadata(row['id'],config),'created':row['created']} for row in self.db.execute('SELECT id,created FROM strategies ORDER BY created DESC')]
+        return [self.metadata(BUILTIN,config)]+[{**self.metadata(row['id'],config),'created':row['created']} for row in self.db.execute('SELECT id,created FROM strategies ORDER BY created DESC')]+[self.metadata(AI_ID,config)]
 
     def add(self,raw,kind='json'):
         if kind not in ('json','python'):raise ValueError('Formato de estratégia inválido.')
@@ -172,7 +175,7 @@ class StrategyStore:
         self.journal.save_integration('strategy_'+mode,identifier)
 
     def remove(self,identifier):
-        if identifier==BUILTIN:raise ValueError('A estratégia integrada não pode ser removida.')
+        if identifier in (BUILTIN,AI_ID):raise ValueError('A estratégia integrada não pode ser removida.')
         self.get(identifier)
         for mode in ('demo','real'):
             assets=self.journal.integration('operations_'+mode)

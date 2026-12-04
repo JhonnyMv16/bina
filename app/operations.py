@@ -1,5 +1,7 @@
 """Explicit assignments and cycle limits for five pairs; shared account capacity."""
 from pydantic import BaseModel,ConfigDict,Field,model_validator
+from pydantic_core import PydanticCustomError
+from .validation import CapacityConflict
 from .core import Settings
 from .strategies import BUILTIN
 
@@ -22,12 +24,12 @@ class AssetOperation(BaseModel):
     news_filter:bool=False
     @model_validator(mode='after')
     def valid(self):
-        if self.stake>self.max_loss:raise ValueError('A entrada supera a perda máxima deste par.')
-        if len(self.allowed_hours)!=len(set(self.allowed_hours)) or any(h<0 or h>23 for h in self.allowed_hours):raise ValueError('Use horas únicas de 0 a 23.')
-        if self.fast>=self.slow:raise ValueError('EMA rápida deve ser menor que a lenta.')
+        if self.stake>self.max_loss:raise PydanticCustomError('asset_loss_budget','A entrada supera a perda máxima deste par.',{'stake':self.stake,'max_loss':self.max_loss})
+        if len(self.allowed_hours)!=len(set(self.allowed_hours)) or any(h<0 or h>23 for h in self.allowed_hours):raise PydanticCustomError('asset_hours','Use horas únicas de 0 a 23.')
+        if self.fast>=self.slow:raise PydanticCustomError('asset_ema_order','EMA rápida deve ser menor que a lenta.')
         return self
     def config(self,limits):
-        if self.stake>limits.max_open_stake:raise ValueError(f'{self.symbol}: a entrada supera a capacidade total em aberto da conta.')
+        if self.stake>limits.max_open_stake:raise CapacityConflict(self.symbol,self.stake,limits.max_open_stake)
         values=limits.model_dump();values.update(self.model_dump(exclude={'strategy_id','enabled','profit_target','max_loss'}))
         values.update(daily_loss_limit=self.max_loss,daily_profit_limit=self.profit_target)
         return Settings.model_validate(values)

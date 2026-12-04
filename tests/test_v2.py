@@ -123,11 +123,11 @@ class ApiV2Tests(unittest.TestCase):
                 self.assertFalse(c.get('/api/status').json()['running'])
                 # Simulate an authenticated server-side real session; do not connect or buy.
                 main.app.state.engine.broker.authenticated=True
-                main.app.state.engine.broker.rpc=AsyncMock(return_value={'active_symbols':[{'underlying_symbol':'frxEURUSD','is_trading_suspended':0}]})
+                main.app.state.engine.broker.rpc=AsyncMock(side_effect=lambda payload:{'active_symbols':[{'underlying_symbol':'frxEURUSD','is_trading_suspended':0}]} if 'active_symbols' in payload else {'contracts_for':{'available':[{'contract_type':t,'min_contract_duration':'1m','max_contract_duration':'1d'} for t in ('CALL','PUT')]}})
                 self.assertEqual(c.put('/api/operations?mode=real&account=ROT123',headers=headers,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]}).status_code,200)
                 self.assertEqual(c.post('/api/start',headers=headers,json={}).status_code,400)
                 self.assertEqual(c.post('/api/start',headers=headers,json={'confirm_real':True}).status_code,200)
-                main.app.state.engine.broker.rpc.assert_awaited_once_with({'active_symbols':'brief'})
+                self.assertEqual(main.app.state.engine.broker.rpc.await_count,2)
                 self.assertEqual(c.post('/api/mode',headers=headers,json={'mode':'demo'}).status_code,400)
                 self.assertEqual(c.post('/api/stop',headers=headers).status_code,200)
                 self.assertEqual(c.post('/api/mode',headers=headers,json={'mode':'demo'}).status_code,200)

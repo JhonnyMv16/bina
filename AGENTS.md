@@ -4,7 +4,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 
 ## Invariantes
 
-- O motor inicia parado. Reconexão não reativa compras.
+- O motor inicia parado. Conforme autorização do usuário, reconexão temporária pode retomar somente pares anteriormente autorizados quando a política auto_resume estiver ativa. Reinício da aplicação nunca retoma compras.
 - Não trocar credenciais/modo com motor ativo ou ordem não resolvida.
 - O caminho WebSocket oficial deve corresponder exatamente ao modo escolhido. Nunca deduzir o modo somente pelo prefixo do ID da conta.
 - Registrar e sincronizar a intenção no SQLite ANTES de enviar `buy`. Uma resposta perdida deve bloquear reenvio e sobreviver a reinícios.
@@ -45,6 +45,12 @@ Backend FastAPI em `app/`; templates de páginas em `app/templates/`, JavaScript
 
 ## Operações individuais (3.3)
 
-A UI não usa start/stop globais. Estado de execução por par (`active_symbols`) é somente de memória, separado de ciclos e enabled. Parar/iniciar não redefine orçamento. Adicionar nunca liga uma moeda automaticamente. POST/PUT/DELETE de asset são administrativos e permitem outros pares ativos/contratos confirmados de outros pares; exigem alvo parado e sem contrato, sem avaliação/compra incerta e contexto conta/modo correto. Estratégias/limites globais e troca de credenciais mantêm suas guardas anteriores. Início por par revalida conta, confirmação real, limites e catálogo; conexão prévia não compra. Gerações de parada cancelam inícios em andamento. Nunca transforme reconexão/reinício em retomada automática.
+A UI não usa start/stop globais. Estado de execução por par (`active_symbols`) é somente de memória, separado de ciclos e enabled. Parar/iniciar não redefine orçamento. Adicionar nunca liga uma moeda automaticamente. POST/PUT/DELETE de asset são administrativos e permitem outros pares ativos/contratos confirmados de outros pares; exigem alvo parado e sem contrato, sem avaliação/compra incerta e contexto conta/modo correto. Estratégias/limites globais e troca de credenciais mantêm suas guardas anteriores. Início por par revalida conta, confirmação real, limites e catálogo; conexão prévia não compra. Gerações de parada cancelam inícios em andamento. Reinício nunca retoma entradas. A única retomada em reconexão é a política controlada da seção 3.4 abaixo.
 
 Calendário em `app/economic_calendar.py`: fonte pública semanal Forex Factory por padrão na aplicação, cache de 1 h persistente e HTTP limitado; CALENDAR_URL personalizado tem precedência. GET /api/calendar e filtros de pares podem atualizar sob lock. Testes devem simular o provedor; não baixar feed real por padrão ao iniciar o lifespan nos testes. Fonte ausente/errada/vencida bloqueia entradas quando filtro está ativado; não fabricar eventos nem chamar dados programados de resultado publicado.
+
+## Confiabilidade e IA (3.4)
+
+O usuário autorizou retomar análises E entradas após recuperação e adicionar IA configurável. auto_resume é ativado por padrão nesta instalação e pode ser desligado no painel; o snapshot só existe em memória. Capturar somente pares antes ativos; conferir conta/modo/moeda, mesmo conjunto de parâmetros, ciclos financeiros e pendências. Parada manual, mudança de configuração/contexto, compra incerta e reinício cancelam a retomada. Gerações de parada invalidam um início em andamento. Contratos confirmados são consultados antes da retomada e nunca recomprados. Não elevar limites automaticamente para corrigir validação.
+
+IA usa AIAdvisor no app, sem executar código retornado e sem credenciais da Deriv no payload. Ela só sugere CALL/PUT/NONE, sob as mesmas guardas de proposta/compra. Salvar configuração não envia chamada. API key criptografada no banco, rotas admin, cota diária persistente de tentativas, timeout curto e nenhuma repetição automática. Modelo/orientação têm snapshot imutável em ai_versions, hash nas ordens. Não chamar IA em backtest offline. Falhas de IA pausam entradas sem retentativa paga automática. Nunca enviar ordens ou mensagens reais nos testes; usar adaptadores simulados.

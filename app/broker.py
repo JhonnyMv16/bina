@@ -111,8 +111,8 @@ class Deriv:
                 if data.get('error'):
                     code = str(data['error'].get('code', 'Desconhecido'))
                     safe = re.sub(r'[^A-Za-z0-9_-]', '', code)[:80]
-                    operation=next((key for key in ('ticks_history','active_symbols','time','balance','proposal','buy','proposal_open_contract') if key in payload),'solicitação')
-                    symbol=payload.get('ticks_history') or payload.get('underlying_symbol')
+                    operation=next((key for key in ('ticks_history','active_symbols','contracts_for','time','balance','proposal','buy','proposal_open_contract') if key in payload),'solicitação')
+                    symbol=payload.get('ticks_history') or payload.get('underlying_symbol') or payload.get('contracts_for')
                     context=' ('+symbol+')' if isinstance(symbol,str) and re.fullmatch(r'\w{2,30}',symbol) else ''
                     raise BrokerRequestError(f'Deriv recusou {operation}{context}: {safe}.')
                 return data
@@ -149,6 +149,25 @@ class Deriv:
                                   ' Em Operações, carregue os pares da Deriv, selecione o código oficial e salve antes de iniciar.')
             if catalog[symbol].get('is_trading_suspended') in (1,True,'1'):
                 raise BrokerError(f'Par {symbol} com negociação suspensa na Deriv. Desative esse par antes de iniciar.')
+
+    async def validate_contracts(self,assets):
+        def seconds(value):
+            match=re.fullmatch(r'(\d{1,8})([smhd])',str(value))
+            return int(match[1])*{'s':1,'m':60,'h':3600,'d':86400}[match[2]] if match else None
+        for asset in assets:
+            data=await self.rpc({'contracts_for':asset.symbol})
+            available=data.get('contracts_for',{}).get('available',[])
+            ranges=[];supported=set();wanted=asset.duration_minutes*60
+            for row in available:
+                if row.get('contract_type') not in ('CALL','PUT'):continue
+                low,high=seconds(row.get('min_contract_duration')),seconds(row.get('max_contract_duration'))
+                if low is None or high is None:continue
+                ranges.append((low,high))
+                if low<=wanted<=high:supported.add(row['contract_type'])
+            if supported!={'CALL','PUT'}:
+                minimum=min((low for low,high in ranges),default=None)
+                hint=f' O menor vencimento retornado é {minimum/60:g} minutos.' if minimum is not None else ' Não foram retornados contratos de alta/baixa compatíveis.'
+                raise BrokerError(f'{asset.symbol}: vencimento de {asset.duration_minutes} minutos indisponível para alta/baixa na Deriv.'+hint+' Edite Vencimento (minutos) deste par antes de iniciar.')
 
     async def proposal(self, config, direction):
         self.check_authorization()

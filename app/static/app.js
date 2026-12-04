@@ -12,8 +12,10 @@ async function api(path,method='GET',body){
  if(body&&!(body instanceof FormData))headers['Content-Type']='application/json';
  const r=await fetch('/api/'+path,{method,headers,body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
  if(r.status===401){window.location.assign('/login');throw Error('Sessão encerrada.')}
- const d=await r.json();if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Confira os campos informados.');return d;
+ const d=await r.json();if(!r.ok){const error=Error(typeof d.detail==='string'?d.detail:'Confira os campos informados.');error.fields=d.field_errors||[];throw error}return d;
 }
+function clearFormError(id,form){if($(id)){$(id).hidden=true;$(id).textContent=''}for(const f of form?.querySelectorAll('[name]')||[])f.setAttribute('aria-invalid','false')}
+function showFormError(id,error,form){if($(id)){$(id).textContent=error.message;$(id).hidden=false}let first=null;for(const f of form?.querySelectorAll('[name]')||[])if(error.fields?.some(e=>e.field===f.name)){f.setAttribute('aria-invalid','true');first=first||f}const details=first?.closest?.('details');if(details)details.open=true;first?.focus();toast(error.message)}
 function cell(row,text,cls){const c=document.createElement('td');c.textContent=text;if(cls)c.className=cls;row.append(c)}
 function line(id,values){
  const svg=$(id);if(!svg)return;svg.replaceChildren();if(!values.length)return;
@@ -83,7 +85,7 @@ $('mode')?.addEventListener('change',async e=>{
  }catch(err){toast(err.message);if(state)$('mode').value=state.mode;await refresh()}
 });
 $('period')?.addEventListener('change',refresh);
-form?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){toast(err.message)}});
+form?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('limitsError',form);const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){showFormError('limitsError',err,form)}});
 $('backtest')?.addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;const body=new FormData(e.target);body.set('payout',Number(body.get('payout'))/100);try{report(await api('backtest','POST',body));toast('Avaliação concluída. É uma aproximação histórica.')}catch(err){toast(err.message)}finally{button.disabled=false}});
 for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']])$(id)?.addEventListener('submit',async e=>{e.preventDefault();try{await api('accounts/'+mode,'PUT',Object.fromEntries(new FormData(e.target)));e.target.elements.token.value='';await loadAccounts();toast('Conta salva. O robô permanece parado.');await refresh()}catch(err){toast(err.message)}});
 async function loadAccounts(){
@@ -136,8 +138,16 @@ $('oauthAuthorize')?.addEventListener('click',async e=>{
 });
 $('passwordForm')?.addEventListener('submit',async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));if(d.new_password!==d.repeat_password){toast('As senhas novas não coincidem.');return}delete d.repeat_password;try{await api('auth/password','PUT',d);window.location.assign('/login')}catch(err){toast(err.message)}});
 async function loadTelegram(fill){const c=await api('telegram');if(fill)for(const el of $('telegramForm').elements){if(!el.name||el.name==='token')continue;if(el.type==='checkbox')el.checked=c[el.name]??(el.name!=='enabled');else el.value=c[el.name]||''}$('telegramToken').textContent=c.token_configured?'Token salvo e oculto.':'Nenhum token cadastrado.';$('telegramStatus').textContent=c.last_error||`${c.queue} mensagens aguardando envio.`;$('telegramRows').replaceChildren();for(const n of c.recent){const tr=document.createElement('tr');cell(tr,date(n.created));cell(tr,n.category);cell(tr,({queued:'Na fila',sent:'Enviada',failed:'Falhou',cancelled:'Cancelada'})[n.status]||n.status);cell(tr,n.attempts);$('telegramRows').append(tr)}}
-$('telegramForm')?.addEventListener('submit',async e=>{e.preventDefault();const data={};for(const el of e.target.elements){if(el.name)data[el.name]=el.type==='checkbox'?el.checked:el.value}try{await api('telegram','PUT',data);e.target.elements.token.value='';await loadTelegram(true);toast('Configuração do Telegram salva.')}catch(err){toast(err.message)}});
-$('telegramTest')?.addEventListener('click',async e=>{e.target.disabled=true;try{await api('telegram/test','POST');toast('Mensagem de teste enviada.')}catch(err){toast(err.message)}finally{e.target.disabled=false;loadTelegram(false)}});
+async function saveTelegramForm(){
+ const f=$('telegramForm'),data={};for(const el of f.elements)if(el.name)data[el.name]=el.type==='checkbox'?el.checked:el.value;
+ await api('telegram','PUT',data);f.elements.token.value='';await loadTelegram(true);return data;
+}
+$('telegramForm')?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('telegramError',e.target);try{await saveTelegramForm();toast('Configuração do Telegram salva.')}catch(err){showFormError('telegramError',err,e.target)}});
+for(const[id,method]of [['telegramTest','test'],['telegramCheck','check']])$(id)?.addEventListener('click',async e=>{
+ e.target.disabled=true;clearFormError('telegramError',$('telegramForm'));
+ try{const config=await saveTelegramForm(),result=await api('telegram/'+method,'POST');toast(method==='check'?result.message:'Mensagem de teste enviada.'+(config.enabled?'':' Alertas automáticos continuam desligados; marque Ativar alertas para recebê-los.'))}
+ catch(err){showFormError('telegramError',err,$('telegramForm'))}finally{e.target.disabled=false;await loadTelegram(false)}
+});
 $('logout')?.addEventListener('click',async()=>{try{await api('auth/logout','POST');window.location.assign('/login')}catch(err){toast(err.message)}});
 $('menu')?.addEventListener('click',()=>{const open=$('sidebar').classList.toggle('open');$('menu').setAttribute('aria-expanded',String(open))});
 async function initialize(){
@@ -148,6 +158,7 @@ async function initialize(){
   for(const el of document.querySelectorAll('[data-admin]'))el.hidden=!isAdmin;
   if($('operationsPermission'))$('operationsPermission').hidden=isAdmin;
   if($('limitsPermission'))$('limitsPermission').hidden=isAdmin;
+  if(pathname==='/ai'&&isAdmin)await loadAI();
   if(pathname==='/settings'&&isAdmin){await loadAccounts();await loadDerivLink()}
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
   if(pathname==='/users'&&isAdmin)await loadUsers();
@@ -220,3 +231,5 @@ async function sendStrategy(validate){
 }
 $('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});
 $('validateStrategy')?.addEventListener('click',()=>sendStrategy(true));
+async function loadAI(){const c=await api('ai');for(const f of $('aiForm').elements){if(!f.name||f.name==='api_key')continue;if(f.type==='checkbox')f.checked=!!c[f.name];else f.value=c[f.name]??''}$('aiKeyState').textContent=c.key_configured?'Chave salva e oculta.':'Nenhuma chave cadastrada.';$('aiStatus').textContent=c.last_error||c.calls_today+' / '+c.max_calls_day+' chamadas realizadas hoje. Nenhuma consulta é enviada ao abrir esta página.';}
+$('aiForm')?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('aiError',e.target);const data={};for(const f of e.target.elements)if(f.name)data[f.name]=f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value;try{await api('ai','PUT',data);e.target.elements.api_key.value='';await loadAI();toast('Configuração da IA salva. Escolha a estratégia no par em Operações.')}catch(err){showFormError('aiError',err,e.target)}});

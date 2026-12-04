@@ -19,7 +19,8 @@ from .economic_calendar import Calendar,Event,Feed
 
 
 class Engine:
-    def __init__(self, journal: Journal, broker, calendar=None, notifier=None):
+    def __init__(self, journal: Journal, broker, calendar=None, notifier=None,ai=None):
+        self.ai=ai
         self.journal, self.broker = journal, broker
         journal.mode=getattr(broker,"mode",journal.mode)
         if broker.account:journal.account=broker.account
@@ -32,6 +33,7 @@ class Engine:
         self.running = False
         self.active_symbols = None  # None only for the legacy start-all API; never persisted
         self.stop_generation=0;self.pair_stop_generation={}
+        self.resume_plan=None
         self.reason = 'Parado. Conecte a conta de demonstração para começar.'
         self.candles = []
         self.last_candle = None
@@ -55,6 +57,7 @@ class Engine:
         return getattr(self.broker,'authenticated',self.broker.authenticated_demo)
 
     def halt(self, reason,category='errors'):
+        self.resume_plan=None
         self.stop_generation+=1
         self.running = False
         self.reason = reason
@@ -62,6 +65,8 @@ class Engine:
         self.notify(category,reason,key=f'{self.broker.account}:{reason}')
 
     def reset_analysis(self):
+        self.resume_plan=None
+        self.stop_generation+=1
         self.analysis={};self.cursor=0;self.contract_checks.clear();self.candles=[];self.last_candle=None;self.last_signal=None
     def operation_rows(self):
         out=[]
@@ -76,7 +81,7 @@ class Engine:
     def is_active(self,symbol):
         return self.running and (self.active_symbols is None or symbol in self.active_symbols)
 
-    async def start(self,confirm_real=False,symbol=None,expected=None,stop_token=None):
+    async def start(self,confirm_real=False,symbol=None,expected=None,stop_token=None,expected_asset=None):
         pair_epoch=lambda:self.pair_stop_generation.get(symbol,0) if symbol else sum(self.pair_stop_generation.values())
         stop_token=stop_token or (self.stop_generation,pair_epoch())
         async with self.gate:
@@ -89,6 +94,7 @@ class Engine:
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
             assets=[a for a in self.operations.get() if a.enabled and (symbol is None or a.symbol==symbol)];limits=self.journal.config()
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
+            if expected_asset is not None and (len(assets)!=1 or assets[0].model_dump()!=expected_asset):raise ValueError('Configuração alterada; inicie este par manualmente.')
             assets=[a for a in assets if not self.cycles.status(a)['stopped']]
             if not assets:raise ValueError('Todos os pares estão parados pelos próprios limites. Inicie um Novo ciclo no par desejado.')
             validator=getattr(self.broker,'validate_symbols',None)
@@ -100,6 +106,11 @@ class Engine:
             for asset in assets:
                 asset.config(limits);custom=self.strategies.get(asset.strategy_id)
                 if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
+                if getattr(custom,'kind','json')=='ai':
+                    if not self.ai:raise ValueError('Configure a IA no painel antes de iniciar este par.')
+                    self.ai.ready()
+            contract_validator=getattr(self.broker,'validate_contracts',None)
+            if contract_validator:await contract_validator(assets)
             if stop_token!=(self.stop_generation,pair_epoch()):
                 raise ValueError('Início cancelado por uma solicitação de parada. Use Iniciar novamente quando desejar.')
             if symbol is not None:
@@ -112,6 +123,7 @@ class Engine:
             self.notify('connection',self.reason+' Estratégias experimentais; entradas fixas, sem martingale.')
 
     async def stop(self):
+        self.resume_plan=None
         self.stop_generation+=1
         self.running = False  # immediately prevents a buy after an in-flight proposal
         async with self.gate:
@@ -122,12 +134,50 @@ class Engine:
     async def stop_pair(self,symbol):
         self.operations.asset(symbol)  # immediate, before waiting behind any proposal
         self.pair_stop_generation[symbol]=self.pair_stop_generation.get(symbol,0)+1
+        if self.resume_plan:self.resume_plan['assets'].pop(symbol,None)
         if self.running and self.active_symbols is None:
             self.active_symbols={a.symbol for a in self.operations.get() if a.enabled}
         if self.active_symbols is not None:self.active_symbols.discard(symbol)
         if self.active_symbols is not None and not self.active_symbols:self.running=False
         self.analysis.setdefault(symbol,{})['reason']='Análise e novas entradas deste par paradas. Contratos existentes continuam.'
         self.journal.log(f'{symbol}: análise parada, mantendo histórico e orçamento do ciclo.')
+
+    def reconnection(self):
+        return {'auto_resume':bool(self.journal.integration('reconnection',{}).get('auto_resume',True)),
+                'waiting':list(self.resume_plan['assets']) if self.resume_plan else []}
+
+    def capture_resume(self):
+        if not self.reconnection()['auto_resume'] or self.journal.exposure()['uncertain']:return None
+        if not self.running:return self.resume_plan
+        return dict(account=self.broker.account,mode=getattr(self.broker,'mode','demo'),currency=self.broker.currency,
+                    tokens={a.symbol:self.pair_stop_generation.get(a.symbol,0) for a in self.operations.get()},
+                    assets={a.symbol:a.model_dump() for a in self.operations.get() if a.enabled and self.is_active(a.symbol)})
+
+    async def restore_after_connection(self):
+        plan=self.resume_plan
+        if not plan or not self.reconnection()['auto_resume']:self.resume_plan=None;return
+        generation=self.stop_generation
+        async with self.gate:
+            if (plan['account']!=self.broker.account or plan['mode']!=getattr(self.broker,'mode','demo')
+                    or plan['currency']!=self.broker.currency or self.journal.exposure()['uncertain']):
+                self.resume_plan=None;self.journal.log('Retomada cancelada: conta, moeda ou pendência precisa de conferência.');return
+            await self.settle()
+        if self.resume_plan is not plan or generation!=self.stop_generation:return
+        self.resume_plan=None;restored=[]
+        for symbol,saved in list(plan['assets'].items()):
+            if generation!=self.stop_generation or not self.reconnection()['auto_resume']:break
+            if plan['tokens'].get(symbol)!=self.pair_stop_generation.get(symbol,0):continue
+            try:
+                asset=self.operations.asset(symbol)
+                if asset.model_dump()!=saved or self.cycles.status(asset)['stopped']:continue
+                await self.start(plan['mode']=='real',symbol,expected=(plan['mode'],plan['account']),
+                                 stop_token=(generation,plan['tokens'].get(symbol,0)),expected_asset=saved)
+                restored.append(symbol)
+            except (ValueError,BrokerError):
+                self.journal.log(f'{symbol}: retomada recusada pelos controles. Confira o par antes de iniciar manualmente.')
+        if restored:
+            self.reason='Conexão recuperada; análises e entradas autorizadas retomadas: '+', '.join(restored)+'.'
+            self.journal.log(self.reason);self.notify('connection',self.reason)
 
     async def settle(self):
         for row in self.journal.unresolved():
@@ -205,12 +255,18 @@ class Engine:
         if not 0<=time.time()-candle-60<=12:state['reason']='Aguardando próxima vela; entrada atrasada descartada.';return
         if state.get('last_candle')==candle:return
         state['last_candle']=candle
+        if getattr(custom,'kind','json')=='ai' and time.time()-candle-60>3:
+            state['reason']='IA aguardando próxima vela: janela insuficiente para consultar e validar uma entrada recente.';return
         try:
-            if getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
+            if getattr(custom,'kind','json')=='ai':
+                direction=await self.ai.signal(rows,config);state['ai_reason']=self.ai.last_reason
+            elif getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
             else:direction=custom.signal(rows,config) if custom else signal(rows,config)
-        except ValueError:state['reason']='Falha ou limite de execução da estratégia.';self.halt(state['reason']+' Confira o script e o serviço de estratégias.');return
+        except ValueError as exc:
+            state['reason']=str(exc) if getattr(custom,'kind','json')=='ai' else 'Falha ou limite de execução da estratégia. Confira o script e o serviço de estratégias.'
+            self.halt(state['reason']);return
         state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
-        if not direction:state['reason']='Sem sinal da estratégia deste par.';return
+        if not direction:state['reason']='IA: '+self.ai.last_reason if getattr(custom,'kind','json')=='ai' else 'Sem sinal da estratégia deste par.';return
         if not self.is_active(asset.symbol):return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
@@ -246,9 +302,10 @@ class Engine:
                             self.reconnect_needed=False
                             self.reconnect_attempts=0
                             self.last_heartbeat=0;self.contract_checks.clear()
-                            self.reason='Conexão recuperada. Robô permanece parado; contratos conhecidos serão conferidos.'
+                            self.reason='Conexão recuperada. Validando retomada autorizada dos pares.' if self.resume_plan else 'Conexão recuperada. Robô permanece parado; contratos conhecidos serão conferidos.'
                             self.journal.log(self.reason)
                             self.notify('connection',self.reason)
+                        await self.restore_after_connection()
                     except Exception:
                         self.reconnect_attempts+=1
                         self.reconnect_at=time.time()+min(300,5*2**min(6,self.reconnect_attempts))
@@ -261,7 +318,9 @@ class Engine:
                 reason=str(exc)+' Novas entradas paradas; confira o par e as condições da conta.'
                 if self.running or self.reason!=reason:self.halt(reason)
             except Exception as exc:
-                self.halt(f'Falha durante {self.phase} ({type(exc).__name__}). Entradas paradas; reconexão será tentada sem reiniciar compras.')
+                plan=self.capture_resume()
+                self.halt(f'Falha durante {self.phase} ({type(exc).__name__}). Entradas suspensas; '+('retomada será validada após reconectar.' if plan else 'reconexão sem reiniciar compras.'))
+                self.resume_plan=plan
                 self.notify('connection','Conexão com a Deriv perdida. Novas entradas interrompidas; reconexão será tentada sem retomar compras.',key='disconnect:'+self.broker.account)
                 await self.broker.close()
                 self.reconnect_needed=True

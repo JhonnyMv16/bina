@@ -86,7 +86,7 @@ class IncrementalAPITests(unittest.TestCase):
         for p in self.patches:p.start()
         self.c=TestClient(main.app);self.c.__enter__();self.c.post('/api/auth/login',headers=self.h,json={'username':'admin','password':'individual-api-password-123'})
         self.c.put('/api/accounts/demo',headers=self.h,json={'app_id':'test-app','account_id':'DD','token':'not-real'})
-        self.e=main.app.state.engine;self.e.broker.rpc=AsyncMock(return_value={'active_symbols':[{'underlying_symbol':s} for s in PAIRS]})
+        self.e=main.app.state.engine;self.e.broker.rpc=AsyncMock(side_effect=lambda payload:{'active_symbols':[{'underlying_symbol':s} for s in PAIRS]} if 'active_symbols' in payload else {'contracts_for':{'available':[{'contract_type':t,'min_contract_duration':'1m','max_contract_duration':'1d'} for t in ('CALL','PUT')]}})
         async def connect():self.e.broker.authenticated=True;self.e.broker.authenticated_demo=True;self.e.broker.currency='USD'
         self.e.broker.open=AsyncMock(side_effect=connect)
     def tearDown(self):

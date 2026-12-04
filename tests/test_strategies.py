@@ -184,7 +184,7 @@ class StrategyApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/strategies/template').status_code,200)
         self.assertEqual(self.client.get('/api/strategies/guide').status_code,200)
         self.assertTrue(self.upload(path='/api/strategies/validate').json()['valid'])
-        self.assertEqual(len(self.client.get('/api/strategies').json()['items']),1)
+        self.assertEqual(len(self.client.get('/api/strategies').json()['items']),2)
         response=self.upload();self.assertEqual(response.status_code,201,response.text);item=response.json()
         self.assertEqual(self.client.get('/api/strategies/'+item['id']+'/source').status_code,200)
         self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]}).status_code,200)

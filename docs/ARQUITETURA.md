@@ -1,4 +1,4 @@
-# BINA 3.3 — contexto para desenvolvedores e IAs
+# BINA 3.4 — contexto para desenvolvedores e IAs
 
 ## Escopo e páginas
 
@@ -36,7 +36,7 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 
 ## Motor e garantias de execução
 
-Um worker ASGI e um `engine.gate` serializam mutações e compras. Não escale esse motor horizontalmente. O serviço Python só calcula direções e não negocia. Reinício/reconexão nunca reativam entradas.
+Um worker ASGI e um `engine.gate` serializam mutações e compras. Não escale esse motor horizontalmente. O serviço Python só calcula direções e não negocia. Reinício nunca reativa entradas; recuperação transitória segue a política de retomada controlada da versão 3.4.
 
 Em cada ciclo: consulta saldo quando necessário, confere todos os contratos conhecidos, verifica a capacidade, os ciclos individuais e o relógio, e percorre os pares habilitados em ordem rotativa. Cada par tem estado próprio: velas, último minuto avaliado, sinal, horário e motivo. Transportes/compras usam uma única conexão e são enviados em sequência; contratos em pares diferentes podem permanecer abertos simultaneamente. Não há envio atômico de cinco compras no mesmo instante. Histórico do mesmo minuto já avaliado não é requisitado novamente; contratos são conferidos no máximo uma vez a cada 10 s por ID, deixando margem para propostas/compras com até cinco posições. Os [limites oficiais da API](https://developers.deriv.com/docs/limits/) podem mudar; uma falha continua pausando entradas, sem reenvio de compra.
 
@@ -112,8 +112,16 @@ O botão Conectar fica oculto enquanto conectado e indisponível durante reconex
 
 A UI `/operations` tem um rascunho de asset, limpo após salvar, com moeda selecionada do catálogo da Deriv, estratégia explícita e limites; a lista renderiza registros salvos e controles individuais. `POST /api/operations/asset`, `PUT/DELETE /api/operations/asset/{symbol}` alteram somente um registro e preservam os demais, inclusive runtime/análise. Não redefinem ciclos. Alvo ativo ou com contrato bloqueia edição/remoção; uma pendência incerta bloqueia todas as alterações. Outros pares podem seguir analisando e contratos confirmados de outros pares podem continuar. Máximo de cinco registros. Operador controla start/stop; admin gerencia o plano. APIs antigas de plano/start/stop permanecem por compatibilidade, com suas guardas globais.
 
-`POST /api/operations/{symbol}/start` confirma real, confere contexto e conecta somente se necessário, sem comprar nessa fase. Engine.start valida o alvo e o adiciona ao conjunto de execução. `stop` remove imediatamente só esse alvo, antes de esperar uma proposta; não muda enabled nem o ciclo. Guardas antes da proposta e antes da compra conferem is_active(symbol). Gerações global/por par cancelam inícios se uma parada ocorrer durante conexão/validação. Reconexão/reinício começa parado e não restaura esse conjunto temporário. O status inclui active por linha e available_modes somente com booleanos públicos, sem credenciais.
+`POST /api/operations/{symbol}/start` confirma real, confere contexto e conecta somente se necessário, sem comprar nessa fase. Engine.start valida o alvo e o adiciona ao conjunto de execução. `stop` remove imediatamente só esse alvo, antes de esperar uma proposta; não muda enabled nem o ciclo. Guardas antes da proposta e antes da compra conferem is_active(symbol). Gerações global/por par cancelam inícios se uma parada ocorrer durante conexão/validação. Reinício começa parado; reconexão só restaura um snapshot autorizado em memória pela política 3.4. O status inclui active por linha e available_modes somente com booleanos públicos, sem credenciais.
 
 Troca de conta pela UI permite confirmar parada de análises se não há contratos; a API ainda exige motor parado e ausência de pendências. A falta de conta real vinculada recebe mensagem específica; não presumir que a conta Deriv está ativada/inativa apenas por essa ausência. O início real exige confirmação por moeda.
 
 `app/economic_calendar.py` preserva imports Calendar/Feed/Event em engine para compatibilidade. Produção usa exportação semanal pública como padrão, sem credencial, ou CALENDAR_URL explícito. O cache em integrations.economic_calendar_cache inclui feed validado, consulta/erro e URL. Refresh sob lock limita exportação a 1 h (inclusive falhas) e fonte personalizada a 60 s. GET /api/calendar atualiza na página, e pares com filtro atualizam no motor; não existe download obrigatório no lifespan. Eventos públicos são alto/médio, data com fuso, moeda validada; são aplicados a pares frx com moeda correspondente, não a sintéticos. Falha/staleness bloqueia o filtro, sem alterar a fonte em silêncio. A tabela exibe programação/previsão/anterior, não resultado divulgado.
+
+## Retomada e IA (3.4)
+
+Engine.resume_plan contém snapshot de assets, conta/modo/moeda e gerações de parada, apenas em memória. Exceções de transporte capturam o snapshot antes de suspender; recusas lógicas, IA, limites, parada e compra incerta não criam intenção de retomada. restore_after_connection consulta contratos sob gate, compara o snapshot e chama start com contexto/configuração/geração esperados. Nenhuma compra ocorre no processo de retomada; compras futuras passam pelo ciclo normal. Uma política admin em integrations.reconnection permite desativar e cancelar snapshots. O default ativado corresponde à nova autorização explícita do usuário.
+
+AIAdvisor (app/ai_strategy.py) usa Responses API fixa, sem tools e com JSON Schema estrito CALL/PUT/NONE+motivo. Campos extras e respostas incompletas/refusadas bloqueiam a consulta. Input contém somente símbolo, duração e 100 OHLC fechados, além da orientação; não inclui saldo, conta, limites financeiros ou credenciais de corretora. Chave criptografada; configuração em /api/ai admin com motor parado/sem pendências. ai_calls contabiliza tentativas antes da rede; ai_versions preserva modelo/orientação por hash imutável. Metadata das ordens inclui esse hash. Builtin AI não é removível/downloadável e não roda em backtest offline. O runner Python continua sem rede/credenciais.
+
+Erros de configuração usam app/validation.py com campos permitidos, nunca input/raw ctx. CapacityConflict informa entrada/capacidade e localização; AssetOperation usa códigos próprios para perda máxima, EMAs e horários. Frontend mantém aviso no formulário, destaca o campo e conserva o rascunho após falha. Telegram usa mensagens sanitizadas por categoria, verificação getMe/getChat sem envio, teste com formulário salvo e retry_after.
