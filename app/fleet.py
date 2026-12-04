@@ -20,6 +20,9 @@ class Fleet:
     def __init__(self, root, vault, notifier, ai):
         self.root,self.vault,self.notifier,self.ai=root,vault,notifier,ai
         self.engines={};self.tasks={};self.started=False
+        # Deriv buckets can be shared by the same authenticated user across accounts.
+        # A conservative installation-wide budget also survives credential renewal.
+        self.request_windows=root.broker.request_windows
         self.registry=root.journal.integration('trading_accounts',{})
         for mode in ('demo','real'):
             c=root.journal.integration('account_'+mode,{})
@@ -52,8 +55,9 @@ class Fleet:
         return key
 
     def broker(self,mode,c):
-        return Deriv(c['app_id'],self.vault.decrypt(c['token_encrypted']),c['account_id'],mode,
-                     auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
+        b=Deriv(c['app_id'],self.vault.decrypt(c['token_encrypted']),c['account_id'],mode,
+                auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
+        b.request_windows=self.request_windows;return b
 
     async def activate(self):
         if not self.started:

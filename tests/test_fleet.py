@@ -58,6 +58,7 @@ class FleetAPITests(unittest.TestCase):
         self.assertEqual(r.status_code,400)
     def test_real_confirmation_parallel_accounts_and_financial_isolation(self):
         self.add('real');demo=self.configure_broker('demo');real=self.configure_broker('real')
+        self.assertIs(demo.broker.request_windows,real.broker.request_windows)
         for mode in ('demo','real'):
             url='/api/operations/'+PAIRS[0]+'/start?'+self.query(mode)
             r=self.c.post(url,headers=self.h,json={})
@@ -88,6 +89,10 @@ class FleetAPITests(unittest.TestCase):
         self.c.portal.call(self.main.save_account_currency,first);self.c.portal.call(self.main.save_account_currency,second)
         saved=self.c.portal.call(lambda:f.root.journal.integration('account_demo'))
         self.assertEqual(saved['currency'],'USD');self.assertEqual(f.registry[key]['currency'],'EUR')
+        from tools import account_credentials
+        selected=self.c.portal.call(account_credentials,f.root.journal,'demo','DEMO456')
+        self.assertEqual(selected['account_id'],'DEMO456')
+        with self.assertRaises(ValueError):self.c.portal.call(account_credentials,f.root.journal,'real','DEMO456')
     def test_saved_account_prompt_and_limits_are_preserved_on_reopening(self):
         self.add('real',profit_target=25)
         j=self.engine('real').journal;key=self.accounts['real']['key']

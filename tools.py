@@ -17,9 +17,17 @@ from app.auth import hash_password
 from app.integrations import Vault
 
 
+def account_credentials(journal,mode,account_id=''):
+    if not account_id:return journal.integration('account_'+mode,{})
+    matches=[c for c in journal.integration('trading_accounts',{}).values() if c.get('mode')==mode and c.get('account_id')==account_id]
+    if len(matches)!=1:raise ValueError('Conta não vinculada neste tipo. Confira o ID e --mode em Multicontas.')
+    return matches[0]
+
+
 async def main():
     parser=argparse.ArgumentParser(description='Administração local do BINA.')
     parser.add_argument('--mode',choices=['demo','real'],default='demo')
+    parser.add_argument('--account-id',default='',help='ID exato da conta em Multicontas; não muda o tipo informado em --mode.')
     sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('accounts',help='Consulta metadados das contas; nunca imprime tokens.')
     rec=sub.add_parser('reconcile');rec.add_argument('order',type=int);rec.add_argument('contract',type=int)
@@ -56,7 +64,8 @@ async def main():
             print('Senha alterada e sessões anteriores invalidadas.')
         return
     j=Journal(str(data_dir/'robot.sqlite3'));vault=Vault(data_dir)
-    c=j.integration('account_'+args.mode,{})
+    try:c=account_credentials(j,args.mode,args.account_id)
+    except ValueError as exc:raise SystemExit(str(exc)) from None
     b=Deriv(c.get('app_id',''),vault.decrypt(c['token_encrypted']) if c.get('token_encrypted') else '',c.get('account_id',''),args.mode,
             auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
     if not b.app_id or not b.token:raise SystemExit('Cadastre App ID, ID da conta e token em Contas e segurança no dashboard.')

@@ -17,3 +17,5 @@ Fontes oficiais consultadas em 04/12/2026:
 - Limites de requisição, sujeitos a mudanças: https://developers.deriv.com/docs/limits/
 - CVM: https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com
 - Contratos de ações/opções de outra API, sem compatibilidade automática com BINA: https://alpaca.markets/learn/live-trading-account-non-us
+
+Para conferir uma compra incerta pelo terminal com o serviço parado, os comandos administrativos aceitam `--mode real --account-id ID_EXATO_DA_CONTA` antes de `reconcile` ou `no-purchase`. A conta deve estar vinculada no modo informado. As confirmações de revisão de extrato continuam obrigatórias; esses comandos não compram nem reenviam ordens. Veja o guia de operação no aaPanel.
