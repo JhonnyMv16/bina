@@ -43,7 +43,7 @@ class AIAdvisor:
         return self.journal.db.execute('SELECT COUNT(*) FROM ai_calls WHERE created>=?',(start,)).fetchone()[0]
     def public(self):
         stored=self.config();c=AIInput().model_dump(exclude={'api_key'})
-        if not stored:c.update(provider='gemini',model='gemini-2.5-flash-lite')
+        if not stored:c.update(provider='gemini',model='gemini-3.5-flash-lite')
         c.update({k:v for k,v in stored.items() if k not in ('key_encrypted','keys_encrypted')})
         return {**c,'key_configured':bool(stored.get('key_encrypted')),'calls_today':self.used(),'last_error':self.last_error}
     def save(self,data):
@@ -84,11 +84,16 @@ class AIAdvisor:
                 headers={'x-goog-api-key':key}
                 payload={'systemInstruction':{'parts':[{'text':payload['input'][0]['content']}]},
                     'contents':[{'role':'user','parts':[{'text':json.dumps(snapshot,separators=(',',':'))}]}],
-                    'generationConfig':{'maxOutputTokens':800,'responseMimeType':'application/json','responseJsonSchema':schema}}
+                    'generationConfig':{'maxOutputTokens':800}}
+                if c['model'].startswith(('gemini-3','gemini-4')):
+                    payload['generationConfig'].update(responseFormat={'text':{'mimeType':'APPLICATION_JSON','schema':schema}},thinkingConfig={'thinkingLevel':'MINIMAL'})
+                else:payload['generationConfig'].update(responseMimeType='application/json',responseJsonSchema=schema)
             else:url='https://api.openai.com/v1/responses';headers={'Authorization':'Bearer '+key}
             async with httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
                 r=await client.post(url,headers=headers,json=payload)
             if r.status_code==401:raise ValueError('IA: chave de API recusada. Confira a chave na página Inteligência artificial.')
+            if r.status_code==403:raise ValueError('IA: projeto sem acesso, região indisponível ou chave sem permissão. Confira o projeto no provedor.')
+            if r.status_code==404:raise ValueError('IA: modelo indisponível para este projeto. Confira o nome e o acesso ao modelo nas configurações avançadas.')
             if r.status_code==429:raise ValueError('IA: quota ou limite de uso do provedor atingido. Confira o uso da API; entradas deste motor foram pausadas.')
             if r.status_code!=200 or len(r.content)>500_000:raise ValueError('IA: provedor recusou a consulta. Confira modelo, acesso e compatibilidade com resposta estruturada.')
             data=r.json()

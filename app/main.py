@@ -255,6 +255,8 @@ async def check_account(account_key:str):
     await app.state.fleet.activate()
     e=app.state.fleet.get(account_key)
     async with e.gate:
+        if e.broker.auth_expired:raise ValueError('Autorização OAuth expirada. Conecte novamente em Multicontas.')
+        if e.resume_plan:return {'ok':False,'message':'Reconexão automática em andamento. Aguarde a recuperação e a conferência dos contratos.'}
         if not e.connected:await e.broker.open()
         await e.broker.balance();e.journal.currency=e.broker.currency;e.last_balance_at=time.time()
         c=app.state.fleet.registry[account_key];c['currency']=e.broker.currency;app.state.fleet.persist()

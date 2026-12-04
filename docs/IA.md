@@ -6,7 +6,7 @@ A estratégia é opcional e inicia desativada. Escolha o provedor na página Int
 
 | Provedor | Uso no BINA | Cobrança |
 |---|---|---|
-| Gemini | `gemini-2.5-flash-lite` inicial, configurável | Existe nível gratuito em projetos elegíveis, com cotas. Para evitar cobrança, use projeto sem faturamento. Chave em https://aistudio.google.com/apikey |
+| Gemini | `gemini-3.5-flash-lite` inicial, configurável | Existe nível gratuito em projetos elegíveis, com cotas. Para evitar cobrança, use projeto sem faturamento. Chave em https://aistudio.google.com/apikey |
 | OpenAI | Responses API, modelo configurável | Faturamento/créditos de API separados do ChatGPT. O BINA não inclui saldo de API |
 
 As condições e cotas do Google podem mudar. Dados do nível gratuito podem ser usados pelo provedor para melhorar produtos. Não escreva informações pessoais/segredos no prompt. Uma chave ligada a um projeto com faturamento pode gerar cobranças: escolher Gemini no BINA não altera o faturamento desse projeto. O sistema não troca para serviço pago automaticamente. Quota/timeout/recusa interrompem entradas e não disparam retry automático.
@@ -25,6 +25,7 @@ Consulta só começa até três segundos após o fechamento. Entrada precisa per
 
 Referências oficiais consultadas em 04/12/2026:
 
+- https://aistudio.google.com/docs/models/gemini-3.5-flash-lite
 - https://ai.google.dev/gemini-api/docs/pricing
 - https://ai.google.dev/gemini-api/docs/structured-output
 - https://ai.google.dev/api/generate-content

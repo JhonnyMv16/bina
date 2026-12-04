@@ -292,6 +292,8 @@ class Engine:
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.is_active(asset.symbol):return
         if time.time()-candle-60>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
+        if getattr(custom,'kind','json')=='ai' and (not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']):
+            state['reason']='Configuração da IA alterada antes da compra. Aguardando próxima vela.';return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
         try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'])

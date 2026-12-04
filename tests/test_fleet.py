@@ -117,14 +117,14 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):self.j.db.close();self.tmp.cleanup()
     async def test_google_uses_only_its_key_and_structured_output(self):
         self.ai.save(AIInput(enabled=True,api_key='openai-test'))
-        with self.assertRaises(ValueError):self.ai.save(AIInput(provider='gemini',enabled=True,model='gemini-2.5-flash-lite'))
-        self.ai.save(AIInput(provider='gemini',enabled=True,model='gemini-2.5-flash-lite',api_key='google-test'))
+        with self.assertRaises(ValueError):self.ai.save(AIInput(provider='gemini',enabled=True,model='gemini-3.5-flash-lite'))
+        self.ai.save(AIInput(provider='gemini',enabled=True,model='gemini-3.5-flash-lite',api_key='google-test'))
         real=httpx.AsyncClient;sent=[]
         def handler(r):
             sent.append(r);return httpx.Response(200,json={'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':json.dumps({'direction':'NONE','reason':'Aguardar'})}]}}]})
         with patch('app.ai_strategy.httpx.AsyncClient',side_effect=lambda **kw:real(transport=httpx.MockTransport(handler),**kw)):
             self.assertIsNone(await self.ai.signal(candles(),Settings()))
-        self.assertEqual(sent[0].url.host,'generativelanguage.googleapis.com');self.assertEqual(sent[0].headers['x-goog-api-key'],'google-test');self.assertNotIn('openai-test',str(sent[0].headers));self.assertNotIn('key=',str(sent[0].url));self.assertIn('responseJsonSchema',json.loads(sent[0].content)['generationConfig'])
+        self.assertEqual(sent[0].url.host,'generativelanguage.googleapis.com');self.assertEqual(sent[0].headers['x-goog-api-key'],'google-test');self.assertNotIn('openai-test',str(sent[0].headers));self.assertNotIn('key=',str(sent[0].url));self.assertEqual(json.loads(sent[0].content)['generationConfig']['responseFormat']['text']['mimeType'],'APPLICATION_JSON')
         self.assertNotIn('encrypted',json.dumps(self.ai.public()));self.assertNotIn('google-test',json.dumps(self.ai.public()))
     async def test_edit_prompt_in_flight_discards_old_answer_before_proposal(self):
         self.ai.save(AIInput(enabled=True,api_key='fake-ai-key'));b=MultiBroker();e=Engine(self.j,b,ai=self.ai);e.operations.save(OperationPlan(assets=[{'symbol':PAIRS[0],'strategy_id':AI_ID}]))
@@ -132,3 +132,10 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
             self.ai.save(AIInput(enabled=True,prompt='Nova orientação para as próximas análises.'));return 'CALL'
         with patch.object(self.ai,'signal',side_effect=changed),patch('app.engine.time.time',return_value=NOW):await e.start();await e.cycle()
         self.assertEqual(b.buys,0);self.assertTrue(e.running);self.assertIn('alterada',e.analysis[PAIRS[0]]['reason'])
+
+        # A later edit while the quote is in flight must also block the old decision.
+        e.reset_analysis();original=b.proposal
+        async def disable_during_proposal(*args):
+            self.ai.save(AIInput(enabled=False));return await original(*args)
+        with patch.object(self.ai,'signal',return_value='CALL'),patch.object(b,'proposal',side_effect=disable_during_proposal),patch('app.engine.time.time',return_value=NOW):await e.cycle()
+        self.assertEqual(b.buys,0);self.assertIn('alterada',e.analysis[PAIRS[0]]['reason'])

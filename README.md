@@ -237,7 +237,7 @@ O uso da API pode gerar cobrança; o limite de chamadas inclui tentativas e não
 
 ## IA: opção gratuita e opção paga (3.5)
 
-A página Inteligência artificial oferece Gemini e OpenAI. **Gemini 2.5 Flash-Lite tem cota gratuita em projetos elegíveis**: use uma chave de projeto sem faturamento no [Google AI Studio](https://aistudio.google.com/apikey) para evitar cobrança. A cota não é ilimitada, pode mudar, e os dados do nível gratuito podem ser usados pelo Google para melhorar produtos. OpenAI usa API com faturamento/créditos separados do ChatGPT. O BINA não inclui saldo de API nem muda para um provedor pago automaticamente. Chaves são separadas por provedor e ficam criptografadas.
+A página Inteligência artificial oferece Gemini e OpenAI. **Gemini 3.5 Flash-Lite tem cota gratuita em projetos elegíveis**: use uma chave de projeto sem faturamento no [Google AI Studio](https://aistudio.google.com/apikey) para evitar cobrança. A cota não é ilimitada, pode mudar, e os dados do nível gratuito podem ser usados pelo Google para melhorar produtos. OpenAI usa API com faturamento/créditos separados do ChatGPT. O BINA não inclui saldo de API nem muda para um provedor pago automaticamente. Chaves são separadas por provedor e ficam criptografadas.
 
 Pode salvar o prompt durante análises. A próxima consulta usa a nova orientação; se ela mudar enquanto a consulta anterior está em andamento, a resposta antiga é descartada. Salvar não consulta a API nem inicia entradas. A IA permanece experimental, sem rentabilidade comprovada. Veja [docs/IA.md](docs/IA.md).
 
