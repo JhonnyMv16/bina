@@ -23,6 +23,7 @@ async def main():
                 assert result['manual_only'] and result['width']==1280
                 s=browsers.sessions[identifier];page=await s.page()
                 frame=await server.frame(identifier)
+                assert frame.headers['x-browser-origin']=='https://broker-fixture.invalid'
                 assert frame.media_type=='image/jpeg' and bytes(frame.body).startswith(b'\xff\xd8')
                 box=await page.locator('#text').bounding_box()
                 await server.control(identifier,server.Input(event_id='b'*32,frame_id=s.frames,kind='click',x=box['x']+10,y=box['y']+10))

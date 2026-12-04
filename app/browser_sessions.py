@@ -10,6 +10,15 @@ from typing import Literal
 from .brokers.catalog import BY_ID
 
 SOCKET='/run/bina-browser/browser.sock'
+SERVICE_ERRORS={
+    'Feche um navegador antes de abrir outro. Limite de 2 sessões Chromium ativas nesta VPS.',
+    'Navegador fechado. Abra novamente; nenhum comando foi repetido.',
+    'Navegador inativo. Abra novamente para recuperar o perfil; o login pode precisar ser renovado.',
+    'Não foi possível ler o navegador. Abra novamente; nenhum comando foi repetido.',
+    'Imagem antiga. Atualize a visualização antes de controlar o navegador.',
+    'Ação sem confirmação. Confira a tela antes de agir novamente; não há repetição automática.',
+    'Tecla não permitida.', 'Posição fora da imagem.',
+}
 
 
 class BrowserStart(BaseModel):
@@ -51,7 +60,10 @@ class BrowserSessions:
         if response.status_code!=200:
             # Only this local service's fixed error messages, never raw request bodies.
             messages={400:'Comando de navegador inválido.',409:'Navegador inativo, imagem antiga ou ação sem confirmação. Atualize a visualização; não repita uma entrada sem conferir a corretora.',503:'Chromium indisponível ou sem recursos. Confira o serviço browser-agent.'}
-            raise HTTPException(response.status_code if response.status_code in messages else 503,messages.get(response.status_code,'Serviço de navegador indisponível.'))
+            try:detail=response.json().get('detail')
+            except (ValueError,AttributeError):detail=None
+            safe=detail if isinstance(detail,str) and detail in SERVICE_ERRORS else messages.get(response.status_code,'Serviço de navegador indisponível.')
+            raise HTTPException(response.status_code if response.status_code in messages else 503,safe)
         return response
 
     async def health(self):
@@ -88,7 +100,7 @@ def routes(administrator):
     async def frame(identifier:str,request:Request):
         manager=request.app.state.browser_sessions;manager.profile(identifier)
         result=await manager.call('GET','/sessions/'+identifier+'/frame')
-        return Response(result.content,media_type='image/jpeg',headers={'X-Frame-Id':result.headers.get('X-Frame-Id','0'),'Cache-Control':'no-store'})
+        return Response(result.content,media_type='image/jpeg',headers={'X-Frame-Id':result.headers.get('X-Frame-Id','0'),'X-Browser-Origin':result.headers.get('X-Browser-Origin',''),'Cache-Control':'no-store'})
 
     @router.post('/api/broker-browser/{identifier}/input')
     async def control(identifier:str,data:BrowserInput,request:Request):

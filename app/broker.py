@@ -73,6 +73,7 @@ class Deriv:
         self.multiplex = False
         self.market = {}
         self.stream_ids = {}
+        self.stream_requested = set()
         self.stream_times = {}
         self.stream_errors = set()
         self.last_response_at = None
@@ -147,7 +148,7 @@ class Deriv:
         self.ws = self.reader = None
         self.multiplex = False
         self.last_ping = 0
-        self.market.clear(); self.stream_ids.clear(); self.stream_times.clear(); self.stream_errors.clear()
+        self.market.clear(); self.stream_ids.clear(); self.stream_requested.clear(); self.stream_times.clear(); self.stream_errors.clear()
         for future in self.pending.values():
             if not future.done(): future.set_exception(BrokerTransportError(sent=True))
         self.pending.clear()
@@ -177,7 +178,9 @@ class Deriv:
         raw = data.get('ohlc')
         if not isinstance(raw, dict): return
         symbol = raw.get('symbol') or raw.get('underlying_symbol')
-        if symbol not in self.market: return
+        sid=data.get('subscription',{}).get('id')
+        if isinstance(symbol,str) and symbol in self.stream_requested and isinstance(sid,str):self.stream_ids[symbol]=sid
+        if not isinstance(symbol,str) or symbol not in self.market: return
         try:
             if int(raw.get('granularity', 60)) != 60: raise ValueError()
             candle = Candle.model_validate({**raw, 'epoch': int(raw.get('open_time', int(raw['epoch']) // 60 * 60))})
@@ -281,19 +284,33 @@ class Deriv:
         except (ValueError, TypeError, KeyError): raise BrokerDataError('Saldo/moeda inválidos retornados pela Deriv.') from None
 
     async def candles(self, symbol):
-        # Unit adapters without a background reader keep the ordinary correlated RPC.
         stream = self.multiplex
-        if stream and symbol in self.market and symbol not in self.stream_errors and time.monotonic()-self.stream_times.get(symbol, 0) <= 15:
+        if stream and symbol in self.market and self.market[symbol] and symbol not in self.stream_errors and time.monotonic()-self.stream_times.get(symbol, 0) <= 15:
             return list(self.market[symbol])
         if stream and symbol in self.stream_ids:
             await self.rpc({'forget': self.stream_ids.pop(symbol)})
-        data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest', **({'subscribe': 1} if stream else {})})
+            self.stream_requested.discard(symbol)
+        subscribe=stream and symbol not in self.stream_requested
+        if subscribe:
+            if len(self.stream_requested)>=100:raise BrokerDataError('Limite de 100 assinaturas por conta. Remova análises ou reconecte antes de adicionar outras.')
+            # Register before awaiting so a pushed OHLC cannot race initial history.
+            self.stream_requested.add(symbol);self.market.setdefault(symbol,[])
+        if stream:self.market[symbol]=[]
+        try:
+            data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest', **({'subscribe': 1} if subscribe else {})})
+        except BrokerRequestError:
+            if subscribe:self.stream_requested.discard(symbol)
+            raise
         try:
             rows = data['candles']
             if not isinstance(rows, list) or not rows: raise ValueError()
             candles = [Candle.model_validate(c) for c in rows]
             if stream:
-                if symbol not in self.market and len(self.market) >= 100: raise BrokerDataError('Limite de 100 assinaturas por conta. Remova análises antes de adicionar outras.')
+                combined={c.epoch:c for c in candles}
+                # A live frame received during the history request is newer than its snapshot.
+                latest=max(combined)
+                combined.update({c.epoch:c for c in self.market.get(symbol,[]) if c.epoch>=latest})
+                candles=[combined[k] for k in sorted(combined)[-500:]]
                 self.market[symbol] = candles; self.stream_times[symbol] = time.monotonic(); self.stream_errors.discard(symbol)
                 sid = data.get('subscription', {}).get('id')
                 if isinstance(sid, str): self.stream_ids[symbol] = sid
@@ -302,9 +319,13 @@ class Deriv:
             raise BrokerDataError('A Deriv retornou velas inválidas para o par selecionado. Novas entradas interrompidas.') from None
 
     async def sync_market(self, symbols):
-        for symbol in set(self.market)-set(symbols):
+        removed=(set(self.market)|set(self.stream_ids)|self.stream_requested)-set(symbols)
+        for symbol in removed:
             sid = self.stream_ids.pop(symbol, None)
-            if sid: await self.rpc({'forget': sid})
+            if sid:
+                await self.rpc({'forget': sid});self.stream_requested.discard(symbol)
+            # An acknowledged stream with no ID yet stays counted until its first
+            # pushed ID arrives or reconnect clears it. Never create duplicate subscriptions.
             self.market.pop(symbol, None); self.stream_times.pop(symbol, None); self.stream_errors.discard(symbol)
 
     async def validate_symbols(self, symbols):

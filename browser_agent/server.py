@@ -11,6 +11,7 @@ import time
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
+from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 from .security import public_url,EgressProxy
 
@@ -163,7 +164,9 @@ async def frame(identifier:str):
         async with s.lock:
             page=await s.page();body=await page.screenshot(type='jpeg',quality=65,timeout=7000)
             s.frames+=1;s.last_frame=time.monotonic()
-            return Response(body,media_type='image/jpeg',headers={'Cache-Control':'no-store','X-Frame-Id':str(s.frames)})
+            parsed=urlsplit(page.url)
+            origin=parsed.scheme+'://'+parsed.hostname if parsed.scheme in ('https','http') and parsed.hostname else 'about:blank'
+            return Response(body,media_type='image/jpeg',headers={'Cache-Control':'no-store','X-Frame-Id':str(s.frames),'X-Browser-Origin':origin})
     except HTTPException:raise
     except Exception:raise HTTPException(409,'Não foi possível ler o navegador. Abra novamente; nenhum comando foi repetido.') from None
 

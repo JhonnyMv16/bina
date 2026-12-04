@@ -133,3 +133,20 @@ class BrokersAPITests(unittest.TestCase):
         self.c.portal.call(lambda:e.journal.update(oid,status='rejected'))
         self.assertEqual(self.c.post('/api/fleet/'+key+'/disconnect',headers=self.h).status_code,200)
         self.assertFalse(e.reconnect_needed);self.assertFalse(e.connected)
+
+
+class BrowserErrorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_service_errors_are_actionable_but_unknown_details_are_not_reflected(self):
+        from fastapi import HTTPException
+        from app.browser_sessions import BrowserSessions
+        j=Journal(':memory:');manager=BrowserSessions(j)
+        client=AsyncMock()
+        try:
+            for detail in ['Feche um navegador antes de abrir outro. Limite de 2 sessões Chromium ativas nesta VPS.','SECRET-cookie-must-not-return']:
+                client.request.return_value=httpx.Response(409,json={'detail':detail})
+                with patch('app.browser_sessions.httpx.AsyncClient') as factory:
+                    factory.return_value.__aenter__.return_value=client
+                    with self.assertRaises(HTTPException) as caught:await manager.call('POST','/sessions/test',{})
+                if detail.startswith('Feche'):self.assertEqual(caught.exception.detail,detail)
+                else:self.assertNotIn('SECRET',caught.exception.detail)
+        finally:j.db.close()

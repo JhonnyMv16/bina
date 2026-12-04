@@ -27,7 +27,7 @@ As demais corretoras mostram a limitação concreta e fontes oficiais. Saldo, pa
 
 ## Navegador integrado manual
 
-O Compose adiciona **browser-agent**, sem porta pública. O app autenticado acessa o serviço por socket Unix; imagens e comandos passam pela mesma origem HTTPS do BINA. Não é iframe nem proxy que remove cabeçalhos de segurança da corretora. Login, senha, CAPTCHA e eventual MFA são feitos manualmente no próprio site exibido. Não há preenchimento automático ou estratégia clicando botões.
+O Compose adiciona **browser-agent**, sem porta pública. O app autenticado acessa o serviço por socket Unix; imagens e comandos passam pela mesma origem HTTPS do BINA. Não é iframe nem proxy que remove cabeçalhos de segurança da corretora. A origem real da página é exibida acima da imagem, sem parâmetros sensíveis. Login, senha, CAPTCHA e eventual MFA são feitos manualmente no próprio site exibido. Não há preenchimento automático ou estratégia clicando botões.
 
 1. Em Corretoras, abra o navegador da plataforma.
 2. Ative **Controle manual**, clique no campo do site e use **Enviar texto** / Enter. A roda do mouse rola a página.

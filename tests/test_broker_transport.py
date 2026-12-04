@@ -45,6 +45,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.b._stream_update({'ohlc':{'symbol':'frxEURUSD','epoch':'SECRET'}})
         self.assertIn('frxEURUSD',self.b.stream_errors)
         await self.b.candles('frxEURUSD');self.assertNotIn('frxEURUSD',self.b.stream_errors)
+        self.b.market['frxEURUSD'][0].close=1.1;self.b.stream_times['frxEURUSD']=0
+        fresh=await self.b.candles('frxEURUSD');self.assertEqual(fresh[0].close,1.5)
     async def test_close_failure_clears_state_and_caches_without_escaping(self):
         await self.b.candles('frxEURUSD');self.ws.close=AsyncMock(side_effect=OSError('SECRET'))
         await self.b.close();self.assertIsNone(self.b.ws);self.assertFalse(self.b.authenticated);self.assertFalse(self.b.market)
@@ -72,6 +74,14 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             factory.return_value.__aenter__.return_value=client
             with self.assertRaises(BrokerAuthError):await self.b.open()
         self.assertFalse(self.b.authenticated)
+    async def test_stream_without_initial_id_is_not_subscribed_twice_and_racing_push_is_kept(self):
+        self.b.stream_requested.add('frxEURUSD');self.b.market['frxEURUSD']=[]
+        self.b.rpc=AsyncMock(return_value={'candles':[{'epoch':60,'open':1,'high':2,'low':1,'close':1.5}]})
+        await self.b.candles('frxEURUSD')
+        self.assertNotIn('subscribe',self.b.rpc.call_args.args[0])
+        self.b._stream_update({'ohlc':{'symbol':'frxEURUSD','epoch':121,'open_time':120,'open':1,'high':2,'low':1,'close':1.8},'subscription':{'id':'late-id'}})
+        self.assertEqual(self.b.stream_ids['frxEURUSD'],'late-id')
+        await self.b.sync_market([]);self.assertNotIn('frxEURUSD',self.b.stream_requested)
     async def test_public_catalog_failure_cannot_invalidate_authenticated_account_socket(self):
         temporary=QueueSocket();temporary.lost=True
         with self.assertRaises(BrokerTransportError):await self.b._request(temporary,{'active_symbols':'brief'})

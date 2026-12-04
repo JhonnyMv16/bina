@@ -195,7 +195,7 @@ class Engine:
                 return
             self.cycles.current(row['symbol'])
             if not row['contract_id']:
-                self.halt('Compra com confirmação incerta. Confira o extrato Deriv; não haverá reenvio automático.')
+                self.halt('Compra com confirmação incerta. Confira o extrato da corretora; não haverá reenvio automático.')
                 return
             last_check=self.contract_checks.get(row['contract_id'])
             if last_check is not None and time.monotonic()-last_check<10:continue
@@ -204,7 +204,7 @@ class Engine:
             if data.get('is_sold') in (1, True, '1'):
                 profit = float(data['profit'])
                 if not math.isfinite(profit):
-                    raise ValueError('Resultado inválido da Deriv.')
+                    raise ValueError('Resultado inválido da corretora.')
                 self.journal.update(row['id'], status='settled', profit=profit, settled=time.time())
                 self.contract_checks.pop(row['contract_id'],None)
                 if row['symbol'] in self.analysis:self.analysis[row['symbol']]['reason']='Contrato liquidado. Aguardando o próximo sinal.'
@@ -337,7 +337,7 @@ class Engine:
                 self.halt(state['reason'])
             await self.connection_failure(exc)
         except BrokerError as exc:
-            self.journal.update(oid,status='rejected');state['reason']=('Compra rejeitada pela Deriv. ' if isinstance(exc,BrokerRequestError) else 'Compra não enviada/autorizada. ')+str(exc)
+            self.journal.update(oid,status='rejected');state['reason']=('Compra rejeitada pela corretora. ' if isinstance(exc,BrokerRequestError) else 'Compra não enviada/autorizada. ')+str(exc)
             if isinstance(exc,BrokerRequestError):self.journal.reject_entry(asset,candle,direction,'buy',state['reason'])
             self.halt(state['reason'])
         except Exception:self.journal.update(oid,status='uncertain');state['reason']='Resposta de compra perdida ou inválida.';self.halt(state['reason']+' Confira o extrato; todas as novas entradas estão bloqueadas.')

@@ -114,5 +114,8 @@ class Fleet:
         for e in self.engines.values():e.running=False
         for task in self.tasks.values():task.cancel()
         for task in self.tasks.values():
-            with contextlib.suppress(asyncio.CancelledError):await task
-        for e in self.engines.values():await e.broker.close();e.journal.db.close()
+            with contextlib.suppress(asyncio.CancelledError,Exception):await task
+        for e in self.engines.values():
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(5):await e.broker.close()
+            e.journal.db.close()
