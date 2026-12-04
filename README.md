@@ -252,3 +252,13 @@ Em Inteligência artificial, **Testar IA** verifica os campos preenchidos com ve
 Uma falha do provedor pausa somente moedas que usam IA; outras estratégias continuam. Novas consultas dessa configuração ficam bloqueadas para evitar chamadas repetidas. Corrija os campos e teste; um teste bem-sucedido da configuração salva permite iniciar manualmente a moeda novamente. Testar outro rascunho não libera a configuração antiga. Salvar uma configuração corrigida também permite uma nova tentativa; não inicia entradas automaticamente.
 
 Os controles antes chamados contratos simultâneos/abertos agora dizem **entradas aguardando resultado**. Exemplo: três entradas de US$ 2 ocupam três posições e US$ 6 do limite total até terminarem. A proteção é independente da quantidade de moedas analisadas e da meta/perda individual.
+
+## Corretoras, navegador e estabilidade (3.6)
+
+A nova página **Corretoras** reúne compatibilidade verificada, estado real das contas Deriv, latência, conexão/teste/desconexão e histórico de falhas. O navegador Chromium integrado é **manual**, com perfis persistentes e serviço isolado; não cria uma integração de execução onde ela não existe. Multicontas e dados atuais são preservados.
+
+**Execução automática disponível: Deriv.** CasaTrade ainda precisa de documentação/permissão, conforme informado pelo usuário. Quotex, ExpertOption e Binolla têm restrições documentadas a robôs. As demais ainda não possuem adaptador autorizado/testado instalado. Não há coleta de preços OTC de outra corretora nem negociação por cliques automáticos. Consulte a [matriz e o guia completos](docs/CORRETORAS.md).
+
+Deriv recebe leitor único de WebSocket, assinaturas de candles, heartbeat, RTT, categorias de falha, backoff com jitter e recuperação protegida. Rate limit espera; autorização expirada pede novo login; compra com resposta perdida nunca é reenviada. IA continua independente. A base modular está em `app/brokers/base.py`; novos adaptadores só podem ser instalados como código confiável com evidências e testes.
+
+A atualização usa os mesmos comandos `git pull --ff-only origin main` e `docker compose up -d --build`. O Compose adiciona browser-agent sem porta pública; o primeiro build baixa Chromium. A porta 18080 e o proxy Apache permanecem iguais. Veja [instalação e recursos](docs/CORRETORAS.md#atualização-no-aapanel--apache). Não remova volumes ou a chave existente.

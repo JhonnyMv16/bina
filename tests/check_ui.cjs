@@ -16,11 +16,16 @@ for(const target of ['/settings?deriv=authorized','/settings?deriv=failed','http
  await page.route('**/*',async route=>{
   const request=route.request(),u=new URL(request.url()),path=u.pathname,method=request.method();let data;
   if(u.origin!=='http://bina.test')return route.abort();
-  if(path.startsWith('/static/')){const file='app'+path;if(!fs.existsSync(file))return route.fulfill({status:404,body:''});return route.fulfill({contentType:path.endsWith('.css')?'text/css':'text/javascript',body:fs.readFileSync(file,'utf8')})}
+  if(path.startsWith('/static/')){const file='app'+path;if(!fs.existsSync(file))return route.fulfill({status:404,body:''});return route.fulfill({contentType:path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/javascript',body:fs.readFileSync(file,'utf8')})}
   if(!path.startsWith('/api/'))return route.fulfill({contentType:'text/html',body:fixture.html});
   calls.push({path,query:u.search,method});const body=request.headers()['content-type']?.includes('application/json')?request.postDataJSON():null,account=accounts.find(c=>c.key===u.searchParams.get('account_key'))||demo;
   if(path==='/api/auth/me')data={id:1,username:'test',role:fixture.role};
   else if(path==='/api/fleet')data={accounts,max_assets:100};
+  else if(path==='/api/brokers')data={accounts,providers:fixtures.brokers,browser:{available:true,active:0,max_active:2},browser_profiles:{}};
+  else if(path==='/api/brokers/casatrade/browser'){assert.ok(!body.new_profile);data={ok:true,id:'a'.repeat(32),profile:{label:'CasaTrade · perfil de teste'},width:1280,height:800};}
+  else if(path==='/api/broker-browser/'+'a'.repeat(32)+'/frame')return route.fulfill({contentType:'image/svg+xml',headers:{'X-Frame-Id':'1'},body:'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800"><rect width="1280" height="800" fill="#fff"/></svg>'});
+  else if(path==='/api/broker-browser/'+'a'.repeat(32)+'/input'){assert.ok(body.event_id);assert.equal(body.frame_id,1);assert.ok(['text','key'].includes(body.kind));data={ok:true};}
+  else if(path==='/api/broker-browser/'+'a'.repeat(32)&&method==='DELETE')data={ok:true};
   else if(path==='/api/status')data=account;
   else if(path==='/api/analytics')data={...fixtures.analytics,mode:account.mode,account:account.account};
   else if(path==='/api/strategies'&&method==='GET')data=catalog;
@@ -70,6 +75,13 @@ for(const target of ['/settings?deriv=authorized','/settings?deriv=failed','http
    if(process.env.UI_SCREENSHOT_DIR){await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/operations-desktop.png'});await page.setViewportSize({width:390,height:844});await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/operations-mobile.png'});}
   }
   await page.locator('.operation-row').first().getByRole('button',{name:'Pausar',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.operation-row button[data-action=stop]'));assert.equal(demo.operations[0].active,false);
+ }
+ if(fixture.path==='/brokers'){
+  await page.waitForSelector('.broker-card');assert.equal(await page.locator('.broker-card').count(),10);assert.equal(await page.locator('.broker-card.executable').count(),1);
+  await page.locator('#brokerSearch').fill('CasaTrade');assert.equal(await page.locator('.broker-card').count(),1);await page.getByRole('button',{name:'Abrir navegador',exact:true}).click();await page.locator('#brokerFrame').waitFor({state:'visible'});assert.equal(await page.locator('#browserTextForm').isVisible(),false);
+  await page.locator('#allowBrowserInput').click();await page.locator('#browserText').fill('fixture-text');await page.getByRole('button',{name:'Enviar texto',exact:true}).click();await page.waitForFunction(()=>document.getElementById('browserText').value==='');await page.locator('#browserEnter').click();await page.locator('#endBrowserSession').click();await page.waitForFunction(()=>!document.getElementById('brokerBrowser').open);assert.ok(calls.some(c=>c.path.endsWith('/input')));assert.ok(calls.some(c=>c.path==='/api/broker-browser/'+'a'.repeat(32)&&c.method==='DELETE'));
+  await page.locator('#brokerSearch').fill('');await page.locator('.broker-card.executable').getByRole('button',{name:'Testar conexão',exact:true}).first().click();assert.ok(calls.some(c=>c.path==='/api/fleet/demo-key/check'));
+  if(process.env.UI_EMIT_PREVIEW)console.log('BINA_PREVIEW:brokers-desktop:'+(await page.screenshot({type:'jpeg',quality:65})).toString('base64'));
  }
  if(fixture.path==='/settings'){
   assert.equal(await page.locator('.account-row').count(),2);await page.locator('.account-row').nth(1).getByRole('button',{name:'Verificar'}).click();await page.getByText('Conta verificada. Nenhuma entrada iniciada.',{exact:true}).first().waitFor();

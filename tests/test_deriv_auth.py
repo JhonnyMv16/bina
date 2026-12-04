@@ -39,7 +39,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             ws.assert_not_called()
             self.assertNotIn('Deriv-App-ID',c.post.call_args.kwargs['headers'])
             c.post.return_value=httpx.Response(200,json={'data':{'url':'wss://api.derivws.com/trading/v1/options/ws/demo?otp=test'}})
-            b.balance=AsyncMock(return_value={})
+            b.balance=AsyncMock(return_value={});b.heartbeat=AsyncMock()
             await b.open();self.assertTrue(b.authenticated_demo)
             await b.close()
 

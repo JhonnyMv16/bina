@@ -15,7 +15,10 @@ from fastapi.responses import FileResponse,HTMLResponse,JSONResponse,RedirectRes
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel,ConfigDict,Field
-from .broker import Deriv,BrokerError
+from .broker import Deriv,BrokerError,BrokerTransportError
+from .brokers import registry as broker_registry
+from .brokers.catalog import CATALOG
+from .browser_sessions import BrowserSessions,routes as browser_routes
 from .core import Journal,Settings,parse_csv,backtest
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
@@ -71,6 +74,7 @@ async def lifespan(app):
     app.state.telegram=Telegram(journal,vault)
     app.state.ai=AIAdvisor(journal,vault)
     app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL',''),automatic=True,journal=journal),app.state.telegram,ai=app.state.ai)
+    app.state.browser_sessions=BrowserSessions(journal)
     app.state.fleet=Fleet(app.state.engine,vault,app.state.telegram,app.state.ai)
     journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
     tasks=[asyncio.create_task(app.state.engine.run()),asyncio.create_task(app.state.telegram.run())]
@@ -85,7 +89,9 @@ async def lifespan(app):
         journal.db.close();lock.close()
 
 
-app=FastAPI(title='BINA · Robô Deriv',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='BINA · Centro de operações',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+
+app.include_router(browser_routes(administrator))
 
 
 @app.middleware('http')
@@ -100,7 +106,7 @@ async def protect(request:Request,call_next):
     if length>9_000_000:return JSONResponse({'detail':'Limite de upload excedido.'},status_code=413)
     response=await call_next(request)
     response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'same-origin',
-      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'"})
+      'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'"})
     if request.url.path==CALLBACK:response.headers['Referrer-Policy']='no-referrer'
     if secure_cookie():response.headers['Strict-Transport-Security']='max-age=31536000'
     return response
@@ -127,7 +133,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.5.1'}
+async def health():return {'ok':True,'version':'3.6.0'}
 
 
 @app.get('/login')
@@ -136,6 +142,7 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 
 @app.get('/')
 @app.get('/settings')
+@app.get('/brokers')
 @app.get('/ai')
 @app.get('/telegram')
 @app.get('/users')
@@ -225,10 +232,10 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.5.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.6.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
-        reconnection=e.reconnection(),
+        reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
@@ -242,12 +249,13 @@ async def fleet_status():
     await f.activate()
     rows=[]
     for c in f.public():
+        if not broker_registry.supports(c['provider']):continue
         e=f.get(c['key']);data=engine_status(e)
         for a in data['operations']:a['analysis'].pop('candles',None)
         rows.append({**c,**data})
-    known={(c['account_id'],c['mode']) for c in f.registry.values()}
+    known={(c['account_id'],c['mode']) for c in f.registry.values() if c.get('provider','deriv')=='deriv'}
     orphans=[r for r in f.root.journal.unresolved() if (r['account'],r['mode']) not in known]
-    return {'accounts':rows,'orphan_orders':orphans,'max_assets':MAX_ASSETS,'providers':[{'id':'deriv','name':'Deriv','enabled':True}]}
+    return {'accounts':rows,'orphan_orders':orphans,'max_assets':MAX_ASSETS,'providers':[{**c,**broker_registry.capabilities(c['id']),'enabled':broker_registry.supports(c['id'])} for c in CATALOG]}
 
 
 @app.post('/api/fleet/{account_key}/check',dependencies=[Depends(administrator)])
@@ -257,11 +265,34 @@ async def check_account(account_key:str):
     async with e.gate:
         if e.broker.auth_expired:raise ValueError('Autorização OAuth expirada. Conecte novamente em Multicontas.')
         if e.resume_plan:return {'ok':False,'message':'Reconexão automática em andamento. Aguarde a recuperação e a conferência dos contratos.'}
-        if not e.connected:await e.broker.open()
-        await e.broker.balance();e.journal.currency=e.broker.currency;e.last_balance_at=time.time()
+        try:
+            if not e.connected:await e.broker.open()
+            await e.broker.balance()
+        except BrokerTransportError as exc:
+            await e.connection_failure(exc);raise
+        e.journal.currency=e.broker.currency;e.last_balance_at=time.time()
         c=app.state.fleet.registry[account_key];c['currency']=e.broker.currency;app.state.fleet.persist()
         e.reconnect_needed=False
     return {'ok':True,'message':f'Conta {e.broker.mode} verificada · {e.broker.currency} · saldo {e.broker.balance_value:.2f}. Nenhuma entrada iniciada.'}
+
+
+@app.get('/api/brokers',dependencies=[Depends(administrator)])
+async def brokers_status():
+    fleet=await fleet_status()
+    return {**fleet,'browser':await app.state.browser_sessions.health(),
+            'browser_profiles':app.state.browser_sessions.profiles()}
+
+
+@app.post('/api/fleet/{account_key}/disconnect',dependencies=[Depends(administrator)])
+async def disconnect_account(account_key:str):
+    await app.state.fleet.activate();e=app.state.fleet.get(account_key)
+    async with e.gate:
+        if e.running or e.evaluating or e.journal.unresolved():
+            raise ValueError('Pause as análises desta conta e aguarde a conferência dos contratos antes de desconectar.')
+        e.resume_plan=None;e.stop_generation+=1;e.reconnect_needed=False
+        await e.broker.close();e.reason='Conta desconectada manualmente. Nenhuma retomada automática.'
+        e.connection_event('manual_disconnect');e.journal.log(e.reason)
+    return {'ok':True,'message':'Conta desconectada. Credenciais e histórico preservados.'}
 
 
 @app.get('/api/accounts',dependencies=[Depends(administrator)])

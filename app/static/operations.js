@@ -1,22 +1,25 @@
 "use strict";
 let operationsDirty=false,operationDraftMode=null,operationDraftAccount='',operationChoices=[],operationSymbols=[],editingSymbol=null,editingKey='';
 const pairRequests=new Set();
+let currencyRevision=0,currencyCatalogKey='';
 function populateSymbols(select,current=''){
  select.replaceChildren();select.append(new Option('Escolha uma moeda',''));
  for(const item of operationSymbols)select.append(new Option(item.name||item.symbol,item.symbol));
  if(current&&!operationSymbols.some(s=>s.symbol===current))select.append(new Option(current+' · fora do catálogo',current));select.value=current;
 }
-function accountLabel(c){return 'Deriv · '+(c.mode==='real'?'Real':'Demo')+' · '+c.account+' · '+(c.currency||'moeda a consultar')}
+function providerName(c){return fleet.providers?.find(p=>p.id===c.provider)?.name||(c.provider==='deriv'?'Deriv':c.provider||'Corretora')}
+function accountLabel(c){return providerName(c)+' · '+(c.mode==='real'?'Real':'Demo')+' · '+c.account+' · '+(c.currency||'moeda a consultar')}
 function fillAccountSelect(id,blank=false){
  const select=$(id);if(!select)return;const value=select.value;select.replaceChildren();
  if(blank)select.append(new Option('Escolha onde operar',''));
  for(const c of fleet.accounts)select.append(new Option(accountLabel(c),c.key));
  if(fleet.accounts.some(c=>c.key===value))select.value=value;else if(blank)select.value='';
 }
-async function loadCurrencies(){
- try{operationSymbols=(await api('symbols')).filter(s=>!s.suspended);if($('currencyLoadNote'))$('currencyLoadNote').textContent=operationSymbols.length+' ativos disponíveis no catálogo. Contratos dependem da conta.';}
+async function loadCurrencies(key=draftAccount()?.key||viewKey){
+ const revision=++currencyRevision;currencyCatalogKey='';operationSymbols=[];
+ try{const symbols=await api('symbols'+(key?'?account_key='+encodeURIComponent(key):''));if(revision!==currencyRevision)return;operationSymbols=symbols.filter(s=>!s.suspended);currencyCatalogKey=key;if($('currencyLoadNote'))$('currencyLoadNote').textContent=operationSymbols.length+' ativos disponíveis no catálogo. Contratos dependem da conta.';}
  catch(err){operationSymbols=[];if($('currencyLoadNote'))$('currencyLoadNote').textContent='Catálogo indisponível. Recarregue para tentar novamente.';toast(err.message)}
- const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select,select.value);
+ const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select,select.value);updateOperationControls();
 }
 async function loadOperationEditor(){
  operationChoices=profile.role==='admin'?(await api('strategies')).items:fleet.accounts.flatMap(c=>c.operations.map(a=>a.strategy));
@@ -27,7 +30,7 @@ function openAssetEditor(asset=null,account=null){
  clearFormError('assetError',$('operationPlanForm'));editingSymbol=asset?.symbol||null;editingKey=account?.key||'';
  $('assetEditorTitle').textContent=asset?'Editar operação':'Nova operação';$('saveAsset').textContent=asset?'Salvar alterações':'Adicionar operação';
  fillAccountSelect('assetAccount',true);$('assetAccount').value=editingKey;$('assetAccount').disabled=!!asset;
- $('assetsEditor').replaceChildren();appendAsset(asset||{});operationsDirty=false;updateDraftNote();$('assetDialog').showModal();
+ $('assetsEditor').replaceChildren();appendAsset(asset||{});operationsDirty=false;updateDraftNote();$('assetDialog').showModal();if(account)loadCurrencies(account.key);
 }
 function updateDraftNote(){
  if(!$('assetsEditor'))return;const c=draftAccount();operationDraftMode=c?.mode;operationDraftAccount=c?.account||'';
@@ -37,13 +40,13 @@ function updateDraftNote(){
 function updateOperationControls(){
  if(!$('operationFields'))return;const c=draftAccount(),target=c?.operations.find(a=>a.symbol===editingSymbol);
  $('operationFields').disabled=profile?.role!=='admin';
- $('saveAsset').disabled=!c||c.evaluating||c.exposure.uncertain||!!target?.active||!!target?.cycle.open_count||(!editingSymbol&&c.operations.length>=fleet.max_assets);
+ $('saveAsset').disabled=!c||(!editingSymbol&&currencyCatalogKey!==c.key)||c.evaluating||c.exposure.uncertain||!!target?.active||!!target?.cycle.open_count||(!editingSymbol&&c.operations.length>=fleet.max_assets);
 }
 function draftChanged(){operationsDirty=true;updateDraftNote()}
 function appendAsset(asset={}){
  const card=document.createElement('article');card.className='asset-config';const grid=document.createElement('div');grid.className='asset-grid';
  function field(title,name,type,value){const label=document.createElement('label');label.textContent=title;const input=document.createElement('input');input.name=name;input.type=type;input.value=value;input.required=true;label.append(input);return{label,input}}
- const symbolLabel=document.createElement('label');symbolLabel.textContent='Moeda na Deriv';const symbolSelect=document.createElement('select');symbolSelect.name='symbol';symbolSelect.required=true;populateSymbols(symbolSelect,asset.symbol||'');symbolSelect.disabled=!!editingSymbol;symbolLabel.append(symbolSelect);grid.append(symbolLabel);
+ const symbolLabel=document.createElement('label');symbolLabel.textContent='Moeda na corretora';const symbolSelect=document.createElement('select');symbolSelect.name='symbol';symbolSelect.required=true;populateSymbols(symbolSelect,asset.symbol||'');symbolSelect.disabled=!!editingSymbol;symbolLabel.append(symbolSelect);grid.append(symbolLabel);
  const label=document.createElement('label');label.textContent='Estratégia deste par';const choice=document.createElement('select');choice.name='strategy_id';choice.required=true;choice.append(new Option('Escolha uma estratégia',''));for(const item of operationChoices)choice.append(new Option(item.name+' · v'+item.version,item.id));choice.value=asset.strategy_id||'';label.append(choice);grid.append(label);
  const stake=field('Valor por entrada','stake','number',asset.stake??1);stake.input.min='.35';stake.input.max='100';stake.input.step='.01';grid.append(stake.label);
  const duration=field('Vencimento (minutos)','duration_minutes','number',asset.duration_minutes??15);duration.input.min='1';duration.input.max='60';grid.append(duration.label);
@@ -144,3 +147,5 @@ $('loadCurrencySymbols')?.addEventListener('click',loadCurrencies);$('operationS
 $('resumeAccount')?.addEventListener('change',()=>{$('reconnectionForm').dataset.dirty='false';if(state)renderOperationalUI(state)});
 $('reconnectionForm')?.addEventListener('change',()=>{$('reconnectionForm').dataset.dirty='true'});
 $('reconnectionForm')?.addEventListener('submit',async e=>{e.preventDefault();const c=fleet.accounts.find(x=>x.key===$('resumeAccount').value);if(!c)return;try{await api('reconnection?account_key='+c.key,'PUT',{auto_resume:$('autoResume').checked});$('reconnectionForm').dataset.dirty='false';toast('Preferência salva.');await refresh()}catch(err){toast(err.message)}});
+
+$('assetAccount')?.addEventListener('change',()=>{currencyCatalogKey='';operationSymbols=[];const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select);updateOperationControls();if(draftAccount())loadCurrencies(draftAccount().key)});

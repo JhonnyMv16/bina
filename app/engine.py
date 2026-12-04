@@ -2,11 +2,13 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import random
+import contextlib
 import time
 from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, ConfigDict
 import httpx
-from .broker import BrokerError,BrokerRequestError
+from .broker import BrokerError,BrokerRequestError,BrokerTransportError,BrokerAuthError,BrokerRateLimitError,BrokerDataError,BrokerDegradedError
 from .core import Journal, Settings, signal
 from datetime import datetime
 from .core import TZ
@@ -47,15 +49,19 @@ class Engine:
         self.reconnect_at=0
         self.reconnect_attempts=0
         self.phase='consulta da conta'
+        self.throttle_until=0
+        self.journal.db.execute('CREATE TABLE IF NOT EXISTS connection_events(id INTEGER PRIMARY KEY,account TEXT NOT NULL,mode TEXT NOT NULL,created REAL NOT NULL,kind TEXT NOT NULL,phase TEXT NOT NULL,attempt INTEGER NOT NULL)')
+        self.journal.db.commit()
 
     def notify(self,category,message,key=None):
         if self.notifier:
             mode=getattr(self.broker,'mode','demo').upper()
-            self.notifier.emit(category,f'BINA · {mode} · {self.broker.account}\n{message}',key)
+            provider=getattr(self.broker,'provider','deriv')
+            self.notifier.emit(category,f'BINA · {provider} · {mode} · {self.broker.account}\n{message}',provider+':'+self.broker.account+':'+key if key else None)
 
     @property
     def connected(self):
-        return getattr(self.broker,'authenticated',self.broker.authenticated_demo)
+        return getattr(self.broker,'authenticated',getattr(self.broker,'authenticated_demo',False))
 
     def halt(self, reason,category='errors'):
         self.resume_plan=None
@@ -210,6 +216,10 @@ class Engine:
     async def cycle(self):
         async with self.gate:
             if not self.connected:return
+            heartbeat=getattr(self.broker,'heartbeat',None)
+            if heartbeat:await heartbeat()
+            sync=getattr(self.broker,'sync_market',None)
+            if sync:await sync([a.symbol for a in self.operations.get() if a.enabled])
             if time.time()-self.last_heartbeat>=30:
                 self.phase='consulta do saldo'
                 await self.broker.balance();self.last_heartbeat=time.time();self.last_balance_at=self.last_heartbeat;self.journal.currency=self.broker.currency
@@ -228,7 +238,9 @@ class Engine:
                 self.halt('Todos os pares foram parados pelos limites individuais. Use Novo ciclo no par desejado.','limits');return
             assets=eligible
             if any(a.news_filter for a in assets) and time.time()-self.calendar.last_try>60:await self.calendar.refresh()
-            self.phase='consulta do relógio da Deriv';server_time=float((await self.broker.rpc({'time':1}))['time'])
+            self.phase='consulta do relógio da corretora'
+            clock=getattr(self.broker,'server_time',None)
+            server_time=float(await clock() if clock else (await self.broker.rpc({'time':1}))['time'])
             if not math.isfinite(server_time) or abs(server_time-time.time())>10:self.halt('Relógio da VPS fora de sincronia. Confira NTP.');return
             ordered=assets[self.cursor:]+assets[:self.cursor];self.cursor=(self.cursor+1)%len(assets)
             for asset in ordered:
@@ -289,10 +301,13 @@ class Engine:
         if reason:state['reason']=reason;return
         scope,params=self.journal.scope();last=self.journal.db.execute("SELECT MAX(created) FROM orders WHERE status IN ('open','settled') AND symbol=?"+scope,(asset.symbol,*params)).fetchone()[0]
         if last and time.time()-last<config.cooldown_seconds:state['reason']='Intervalo mínimo deste par em andamento.';return
+        health=getattr(self.broker,'health_reason',lambda:None)
+        if reason:=health():state['reason']=reason;return
         self.phase='saldo antes da entrada de '+asset.symbol;await self.broker.balance()
         if not math.isfinite(self.broker.balance_value) or self.broker.balance_value<config.stake:state['reason']='Saldo insuficiente ou inválido.';self.halt(state['reason']);return
         self.phase='proposta de '+asset.symbol
         try:proposal=await self.broker.proposal(config,direction)
+        except BrokerRateLimitError:raise
         except BrokerRequestError as exc:
             state['reason']=str(exc);self.journal.reject_entry(asset,candle,direction,'proposal',str(exc))
             self.journal.log(asset.symbol+': sinal recusado na proposta. '+str(exc));return
@@ -305,53 +320,101 @@ class Engine:
             state['reason']='Configuração da IA alterada antes da compra. Aguardando próxima vela.';return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
+        if reason:=health():state['reason']=reason;return
         try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'])
         except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
         try:
+            self.phase='compra de '+asset.symbol
             result=await self.broker.buy(proposal['id'],config.stake);cid=str(int(result['contract_id']));actual=float(result.get('buy_price',ask))
             if int(cid)<=0 or not math.isfinite(actual) or not 0<actual<=config.stake:raise ValueError('Compra inválida.')
             self.journal.update(oid,status='open',contract_id=cid,stake=actual);state['reason']='Operação aberta; aguardando liquidação.'
             self.journal.log(f'Compra {asset.symbol} {direction}, contrato {cid}, estratégia {meta["name"]} v{meta["version"]}, {actual:.2f} {self.broker.currency}.')
             self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\nEstratégia: {meta["name"]} v{meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {cid}',key=f'buy:{oid}')
+        except BrokerTransportError as exc:
+            self.journal.update(oid,status='uncertain' if exc.sent else 'rejected')
+            if exc.sent:
+                state['reason']='Resposta de compra perdida. Confira o extrato; nenhuma compra será reenviada.'
+                self.halt(state['reason'])
+            await self.connection_failure(exc)
         except BrokerError as exc:
             self.journal.update(oid,status='rejected');state['reason']=('Compra rejeitada pela Deriv. ' if isinstance(exc,BrokerRequestError) else 'Compra não enviada/autorizada. ')+str(exc)
             if isinstance(exc,BrokerRequestError):self.journal.reject_entry(asset,candle,direction,'buy',state['reason'])
             self.halt(state['reason'])
         except Exception:self.journal.update(oid,status='uncertain');state['reason']='Resposta de compra perdida ou inválida.';self.halt(state['reason']+' Confira o extrato; todas as novas entradas estão bloqueadas.')
 
+    def connection_event(self,kind):
+        db=self.journal.db
+        db.execute('INSERT INTO connection_events(account,mode,created,kind,phase,attempt) VALUES(?,?,?,?,?,?)',
+                   (self.broker.account,self.broker.mode,time.time(),kind,self.phase[:120],self.reconnect_attempts))
+        db.execute('DELETE FROM connection_events WHERE id < (SELECT COALESCE(MAX(id),0)-1000 FROM connection_events)')
+        db.commit()
+
+    def connection_status(self):
+        events=[dict(r) for r in self.journal.db.execute('SELECT created,kind,phase,attempt FROM connection_events WHERE account=? AND mode=? ORDER BY id DESC LIMIT 20',(self.broker.account,self.broker.mode))]
+        health=getattr(self.broker,'diagnostics',lambda:{})()
+        return {**health,'reconnect_attempts':self.reconnect_attempts,'retry_at':self.reconnect_at if self.reconnect_needed else None,
+                'rate_limited_until':self.throttle_until if self.throttle_until>time.time() else None,'failures':events}
+
+    async def connection_failure(self,exc):
+        plan=self.capture_resume()
+        self.halt(f'Falha durante {self.phase} ({type(exc).__name__}). Entradas suspensas; '+('retomada será validada após reconectar.' if plan else 'reconexão sem reiniciar compras.'))
+        self.resume_plan=plan
+        self.connection_event('transport')
+        self.notify('connection','Conexão interrompida. Recuperação automática com conferência de contratos e da autorização anterior.',key='disconnect:'+self.broker.account)
+        # Even a broken adapter close must not terminate its supervisor.
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(5):await self.broker.close()
+        self.reconnect_needed=True
+        self.reconnect_at=time.time()+5+random.uniform(0,1)
+
     async def run(self):
         while True:
             if self.suspended:
                 await asyncio.sleep(3);continue
             try:
+                if time.time()<self.throttle_until:
+                    await asyncio.sleep(min(3,self.throttle_until-time.time()));continue
+                reader=getattr(self.broker,'reader',None)
+                if reader and reader.done() and not self.reconnect_needed:
+                    raise BrokerTransportError('Leitor WebSocket encerrado.')
                 if self.reconnect_needed and not self.connected and time.time()>=self.reconnect_at:
                     try:
+                        self.phase='reconexão e novo OTP'
                         async with self.gate:
                             await self.broker.open()
                             self.reconnect_needed=False
+                            self.connection_event('recovered')
                             self.reconnect_attempts=0
                             self.last_heartbeat=0;self.contract_checks.clear()
                             self.reason='Conexão recuperada. Validando retomada autorizada dos pares.' if self.resume_plan else 'Conexão recuperada. Robô permanece parado; contratos conhecidos serão conferidos.'
-                            self.journal.log(self.reason)
-                            self.notify('connection',self.reason)
+                            self.journal.log(self.reason);self.notify('connection',self.reason)
                         await self.restore_after_connection()
-                    except Exception:
+                    except (BrokerAuthError,BrokerDataError):raise
+                    except BrokerRateLimitError:raise
+                    except Exception as exc:
+                        self.reconnect_needed=True
                         self.reconnect_attempts+=1
-                        self.reconnect_at=time.time()+min(300,5*2**min(6,self.reconnect_attempts))
+                        self.reconnect_at=time.time()+min(300,5*2**min(6,self.reconnect_attempts))+random.uniform(0,2)
+                        self.connection_event('reconnect_failed')
+                        self.reason=f'Reconexão não concluída ({type(exc).__name__}). Nova tentativa automática agendada.'
+                        self.journal.log(self.reason)
                 await self.cycle()
-            except asyncio.CancelledError:
-                raise
+            except asyncio.CancelledError:raise
+            except BrokerTransportError as exc:
+                await self.connection_failure(exc)
+            except BrokerRateLimitError as exc:
+                self.throttle_until=time.time()+exc.retry_after
+                self.reason='Consultas temporariamente limitadas. Análises autorizadas serão verificadas na próxima janela; compras não são reenviadas.'
+                self.connection_event('rate_limit');self.journal.log(self.reason)
+            except BrokerDegradedError as exc:
+                self.reason=str(exc);self.connection_event('latency');self.journal.log(self.reason)
+            except BrokerAuthError as exc:
+                self.reconnect_needed=False;self.halt(str(exc),'connection');self.connection_event('authorization')
+                # Leave an existing socket available for known-contract reconciliation.
             except BrokerError as exc:
-                # A response refusing market data is not a lost connection. Keep
-                # the socket available to monitor known contracts, without resuming buys.
                 reason=str(exc)+' Novas entradas paradas; confira o par e as condições da conta.'
+                self.reconnect_needed=False
                 if self.running or self.reason!=reason:self.halt(reason)
             except Exception as exc:
-                plan=self.capture_resume()
-                self.halt(f'Falha durante {self.phase} ({type(exc).__name__}). Entradas suspensas; '+('retomada será validada após reconectar.' if plan else 'reconexão sem reiniciar compras.'))
-                self.resume_plan=plan
-                self.notify('connection','Conexão com a Deriv perdida. Novas entradas interrompidas; reconexão será tentada sem retomar compras.',key='disconnect:'+self.broker.account)
-                await self.broker.close()
-                self.reconnect_needed=True
-                self.reconnect_at=time.time()+5
+                await self.connection_failure(exc)
             await asyncio.sleep(3)

@@ -221,3 +221,7 @@ Esse segundo comando não prova automaticamente ausência de compra; é uma decl
 - [Apache — controle e validação com apachectl](https://httpd.apache.org/docs/2.4/programs/apachectl.html)
 - [Deriv API](https://developers.deriv.com/docs/)
 - [Telegram Bot API](https://core.telegram.org/bots/api)
+
+## Navegador integrado (3.6)
+
+A atualização Docker adiciona o serviço browser-agent e volumes privados de perfis/socket. Não expõe nova porta e usa o mesmo bloco curto de proxy Apache existente. Primeiro build baixa Chromium; abra Corretoras para ver disponibilidade. Não é necessário instalar Nginx. Confira [recursos, limitações e comandos](CORRETORAS.md#atualização-no-aapanel--apache). Dados e chave existentes permanecem; nunca use down -v para atualizar.

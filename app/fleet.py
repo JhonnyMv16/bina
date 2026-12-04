@@ -9,17 +9,19 @@ import hashlib
 import json
 from .core import Journal
 from .engine import Engine
-from .broker import Deriv
+from pathlib import Path
+from .brokers import registry
 
 
-def account_key(mode, account):
-    return 'deriv-'+hashlib.sha256((mode+':'+account).encode()).hexdigest()[:24]
+def account_key(mode, account, provider='deriv'):
+    # Preserve every existing Deriv namespace and financial record.
+    return provider+'-'+hashlib.sha256((mode+':'+account).encode()).hexdigest()[:24]
 
 
 class Fleet:
     def __init__(self, root, vault, notifier, ai):
         self.root,self.vault,self.notifier,self.ai=root,vault,notifier,ai
-        self.engines={};self.tasks={};self.started=False
+        self.engines={};self.tasks={};self.started=False;self.activation_lock=asyncio.Lock()
         # Deriv buckets can be shared by the same authenticated user across accounts.
         # A conservative installation-wide budget also survives credential renewal.
         self.request_windows=root.broker.request_windows
@@ -34,7 +36,7 @@ class Fleet:
     def persist(self):self.root.journal.save_integration('trading_accounts',self.registry)
 
     def public(self):
-        return [dict(key=k,provider='deriv',mode=c['mode'],account_id=c['account_id'],currency=c.get('currency',''),
+        return [dict(key=k,provider=c.get('provider','deriv'),mode=c['mode'],account_id=c['account_id'],currency=c.get('currency',''),
                      auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'),token_configured=True)
                 for k,c in self.registry.items()]
 
@@ -55,29 +57,38 @@ class Fleet:
         return key
 
     def broker(self,mode,c):
-        b=Deriv(c['app_id'],self.vault.decrypt(c['token_encrypted']),c['account_id'],mode,
-                auth_type=c.get('auth_type','pat'),expires_at=c.get('expires_at'))
-        b.request_windows=self.request_windows;return b
+        provider=c.get('provider','deriv')
+        b=registry.create(provider,{**c,'mode':mode},self.vault.decrypt(c['token_encrypted']))
+        if provider=='deriv':b.request_windows=self.request_windows
+        return b
 
     async def activate(self):
-        if not self.started:
-            # Migrate once; never run the legacy engine alongside its account engine.
-            if self.root.running or self.root.evaluating:
-                raise ValueError('Pare as análises antigas antes de abrir o centro multicontas pela primeira vez.')
-            self.root.suspended=True;self.root.stop_generation+=1
-            async with self.root.gate:
-                await self.root.broker.close();self.root.reconnect_needed=False;self.started=True
-        for key in self.registry:self.get(key)
+        async with self.activation_lock:
+            if not self.started:
+                # Migrate once; never run the legacy engine alongside its account engine.
+                if self.root.running or self.root.evaluating:
+                    raise ValueError('Pare as análises antigas antes de abrir o centro multicontas pela primeira vez.')
+                self.root.suspended=True;self.root.stop_generation+=1
+                async with self.root.gate:
+                    await self.root.broker.close();self.root.reconnect_needed=False;self.started=True
+            for key,c in self.registry.items():
+                if registry.supports(c.get('provider','deriv')):self.get(key)
 
     def get(self,key):
         if not self.started:raise ValueError('Abra Operações para carregar o centro multicontas antes de selecionar a conta.')
         if key not in self.registry:raise ValueError('Conta não vinculada. Abra Multicontas e conclua a seleção da conta retornada pelo OAuth.')
         if key in self.engines:return self.engines[key]
-        c=self.registry[key];j=Journal(self.root.journal.path);j.namespace=key;j.isolated=True
+        c=self.registry[key];provider=c.get('provider','deriv')
+        if not registry.supports(provider):raise ValueError('Esta corretora ainda não possui adaptador autorizado instalado.')
+        path=self.root.journal.path
+        if provider!='deriv':
+            folder=Path(path).parent/'trading';folder.mkdir(mode=0o700,exist_ok=True)
+            path=str(folder/(provider+'.sqlite3'))
+        j=Journal(path,shared=self.root.journal if provider!='deriv' else None,provider=provider);j.namespace=key;j.isolated=True
         j.mode=c['mode'];j.account=c['account_id'];j.currency=c.get('currency','')
         if j.integration('account_config') is None:
             old=self.root.journal.integration('account_'+c['mode'],{})
-            matches=c.get('legacy') and old.get('account_id')==c['account_id']
+            matches=provider=='deriv' and c.get('legacy') and old.get('account_id')==c['account_id']
             config=self.root.journal.db.execute('SELECT value FROM config WHERE id=?',(1 if c['mode']=='demo' else 2,)).fetchone() if matches else None
             j.save_integration('account_config',json.loads(config['value']) if config else {})
             j.save_integration('reconnection',self.root.journal.integration('reconnection',{}))

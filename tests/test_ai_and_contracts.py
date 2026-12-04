@@ -87,11 +87,11 @@ class WireEntryTests(unittest.IsolatedAsyncioTestCase):
     async def test_wire_proposal_buy_and_settlement_and_lost_response_have_expected_journal_states(self):
         for lose in (False,True):
             j=Journal(':memory:');b=Deriv('test-app','not-real','DEMO123');b.ws=TradingSocket(j,lose);b.authenticated=True;b.authenticated_demo=True;b.currency='USD';b.balance_value=100
-            e=Engine(j,b);e.operations.save(plan(PAIRS[:1]))
+            wire=b.ws;e=Engine(j,b);e.operations.save(plan(PAIRS[:1]))
             with patch('app.engine.time.time',return_value=NOW),patch('app.engine.signal',return_value='CALL'):
                 await e.start(symbol=PAIRS[0]);await e.cycle()
                 if lose:
                     self.assertEqual(j.unresolved()[0]['status'],'uncertain');self.assertFalse(e.running);self.assertIsNone(e.capture_resume())
                 else:
                     self.assertEqual(j.unresolved()[0]['status'],'open');await e.cycle();self.assertEqual(j.history()[0]['status'],'settled');self.assertEqual(j.history()[0]['profit'],.85)
-            self.assertEqual(sum('buy' in r for r in b.ws.requests),1);j.db.close()
+            self.assertEqual(sum('buy' in r for r in wire.requests),1);j.db.close()

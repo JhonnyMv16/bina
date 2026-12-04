@@ -12,6 +12,7 @@ services:
     volumes:
       - robot_data:/app/data
       - strategy_socket:/run/bina-strategies
+      - browser_socket:/run/bina-browser
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
@@ -54,6 +55,38 @@ services:
       options:
         max-size: "5m"
         max-file: "3"
+  browser-agent:
+    build:
+      context: .
+      dockerfile: deploy/browser-agent.Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    volumes:
+      - browser_socket:/run/bina-browser
+      - browser_profiles:/profiles
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1024m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; c=httpx.Client(transport=httpx.HTTPTransport(uds='/run/bina-browser/browser.sock'),base_url='http://browser',timeout=3); assert c.get('/health').json()['ok']"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "3"
+
 volumes:
   strategy_socket:
   robot_data:
+  browser_socket:
+  browser_profiles:

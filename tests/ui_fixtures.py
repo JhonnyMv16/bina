@@ -5,6 +5,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import json
 from html.parser import HTMLParser
 from app.pages import PAGES,render_page
+from app.brokers.catalog import CATALOG
+from app.brokers import registry
 from app.core import Journal
 from app.strategies import StrategyStore,BUILTIN
 from app.operations import OperationStore,OperationPlan
@@ -28,4 +30,4 @@ for role in ('admin','operator'):
     for path,_,_,_,restricted,_ in PAGES:
         if restricted and role!='admin':continue
         dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root,html=render_page(path,role)))
-print(json.dumps(dict(pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))
+print(json.dumps(dict(brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

@@ -15,6 +15,7 @@ PAGES=(
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
     ('/activity','activity','Diário do sistema','Eventos recentes, falhas e mudanças administrativas.',False,'Análise'),
+    ('/brokers','brokers','Corretoras','Conexões, compatibilidade e acesso manual às plataformas.',True,'Administração'),
     ('/settings','settings','Multicontas','Conecte contas demo e reais, com saldos e limites separados.',True,'Administração'),
     ('/ai','ai','Inteligência artificial','Configure a análise experimental das velas por IA.',True,'Administração'),
     ('/telegram','telegram','Alertas Telegram','Preferências e histórico de entrega dos alertas.',True,'Administração'),

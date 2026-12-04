@@ -90,7 +90,9 @@ def day_start(now: float) -> float:
 
 
 class Journal:
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, shared=None, provider="deriv"):
+        self.provider = provider
+        self.shared = shared
         self.path = path
         self.namespace = None
         self.isolated = False
@@ -155,7 +157,7 @@ class Journal:
 
     def uncertain_any(self):
         if self.isolated:
-            linked={(c['account_id'],c['mode']) for c in self.integration('trading_accounts',{}).values()}
+            linked={(c['account_id'],c['mode']) for c in self.integration('trading_accounts',{}).values() if c.get('provider','deriv')==self.provider}
             if any((r['account'],r['mode']) not in linked for r in self.db.execute("SELECT account,mode FROM orders WHERE status IN ('pending','open','uncertain')")):return True
         return bool(self.db.execute("SELECT 1 FROM orders WHERE status IN ('pending','uncertain') OR (status='open' AND contract_id IS NULL) LIMIT 1").fetchone())
 
@@ -205,14 +207,15 @@ class Journal:
     def integration(self, name, default=None):
         if self.namespace and (name in ("account_config","reconnection") or name.startswith("operations_") or name.startswith("strategy_")):
             name=self.namespace+":"+name
-        row=self.db.execute('SELECT value FROM integrations WHERE name=?',(name,)).fetchone()
+        row=(self.shared.db if self.shared else self.db).execute('SELECT value FROM integrations WHERE name=?',(name,)).fetchone()
         return json.loads(row['value']) if row else default
 
     def save_integration(self,name,value):
         if self.namespace and (name in ("account_config","reconnection") or name.startswith("operations_") or name.startswith("strategy_")):
             name=self.namespace+":"+name
-        self.db.execute('INSERT OR REPLACE INTO integrations VALUES(?,?)',(name,json.dumps(value)))
-        self.db.commit()
+        db=self.shared.db if self.shared else self.db
+        db.execute('INSERT OR REPLACE INTO integrations VALUES(?,?)',(name,json.dumps(value)))
+        db.commit()
 
     def exposure(self):
         rows=self.unresolved()

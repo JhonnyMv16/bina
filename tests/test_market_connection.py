@@ -28,7 +28,8 @@ class MarketSocket:
     async def send(self,value):self.requests.append(json.loads(value))
     async def recv(self):
         body=self.requests[-1];data={'req_id':body['req_id'],'echo_req':body}
-        if 'active_symbols' in body:data['active_symbols']=CATALOG
+        if 'ping' in body:data['ping']='pong'
+        elif 'active_symbols' in body:data['active_symbols']=CATALOG
         elif 'time' in body:data['time']=NOW
         elif 'contracts_for' in body:data['contracts_for']={'available':[{'contract_type':t,'min_contract_duration':'1m','max_contract_duration':'1d'} for t in ('CALL','PUT')]}
         elif 'balance' in body:data['balance']={'balance':100,'currency':'USD'}

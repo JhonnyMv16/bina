@@ -1,12 +1,15 @@
-"""Deriv NEW API. Exact endpoint mode must match the operator selection."""
+"""Deriv official Options API: one reader, correlated RPCs, supervised streams."""
 import asyncio
 from collections import deque
+import contextlib
 import json
+import math
 import re
 import time
 from urllib.parse import urlsplit, parse_qs
 import httpx
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
 from .core import Candle
 
 REST = 'https://api.derivws.com'
@@ -14,138 +17,295 @@ PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public'
 
 
 class BrokerError(Exception):
-    pass
+    """A safe, operator-facing refusal; never carries raw provider payloads."""
 
 
 class BrokerRequestError(BrokerError):
-    """A correlated API refusal, not evidence of a broken WebSocket."""
-    pass
+    """An explicit correlated refusal. No successful purchase was acknowledged."""
+
+
+class BrokerTransportError(BrokerError):
+    def __init__(self, message='Conexão interrompida ou resposta não recebida.', *, sent=False):
+        super().__init__(message)
+        self.sent = sent
+
+
+class BrokerAuthError(BrokerError): pass
+class BrokerDataError(BrokerError): pass
+class BrokerDegradedError(BrokerError): pass
+
+
+class BrokerRateLimitError(BrokerRequestError):
+    def __init__(self, message='Limite preventivo de consultas atingido. Aguardando liberação, sem repetir compras.', *, retry_after=60):
+        super().__init__(message)
+        self.retry_after = max(1, min(300, float(retry_after)))
 
 
 def demo_url(url: str) -> str:
-    return account_url(url,'demo')
+    return account_url(url, 'demo')
 
 
-def account_url(url: str,mode: str) -> str:
+def account_url(url: str, mode: str) -> str:
     p = urlsplit(url)
-    if (mode not in ('demo','real') or p.scheme != 'wss' or p.netloc != 'api.derivws.com' or
-        p.path != '/trading/v1/options/ws/'+mode or p.fragment or
+    if (mode not in ('demo', 'real') or p.scheme != 'wss' or p.netloc != 'api.derivws.com' or
+        p.path != '/trading/v1/options/ws/' + mode or p.fragment or
         not parse_qs(p.query).get('otp')):
-        raise BrokerError('Conexão bloqueada: o tipo de conta retornado pela Deriv difere do selecionado.')
+        raise BrokerAuthError('Conexão bloqueada: o tipo de conta retornado pela Deriv difere do selecionado.')
     return url
 
 
 class Deriv:
-    def __init__(self, app_id='', token='', account='',mode='demo', *, auth_type='pat', expires_at=None):
+    provider = 'deriv'
+    name = 'Deriv'
+    def __init__(self, app_id='', token='', account='', mode='demo', *, auth_type='pat', expires_at=None):
         self.app_id, self.token, self.account = app_id, token, account
         self.auth_type, self.expires_at = auth_type, expires_at
         self.ws = None
-        self.authenticated_demo = False
-        self.authenticated = False
-        self.mode=mode
+        self.authenticated_demo = self.authenticated = False
+        self.mode = mode
         self.lock = asyncio.Lock()
         self.req_id = 0
-        self.request_windows={"data":deque(),"trade":deque()}
+        self.request_windows = {'data': deque(), 'trade': deque()}
         self.currency = ''
         self.balance_value = None
+        self.reader = None
+        self.pending = {}
+        self.multiplex = False
+        self.market = {}
+        self.stream_ids = {}
+        self.stream_times = {}
+        self.stream_errors = set()
+        self.last_response_at = None
+        self.latency_ms = None
+        self.last_ping = 0
+        self.clock_offset = None
+        self.connected_at = None
 
     @property
-    def configured(self):
-        return bool(self.app_id and self.token and self.account)
+    def configured(self): return bool(self.app_id and self.token and self.account)
 
     @property
     def auth_expired(self):
-        return self.auth_type=='oauth' and (not self.expires_at or time.time()>=self.expires_at)
+        return self.auth_type == 'oauth' and (not self.expires_at or time.time() >= self.expires_at)
 
     def check_authorization(self):
         if self.auth_expired:
-            raise BrokerError('Autorização OAuth expirada. Abra Multicontas e autorize novamente. Novas compras bloqueadas.')
+            raise BrokerAuthError('Autorização OAuth expirada. Abra Multicontas e autorize novamente. Novas compras bloqueadas.')
+
+    def diagnostics(self):
+        return dict(latency_ms=self.latency_ms, last_response_at=self.last_response_at,
+                    connected_at=self.connected_at, clock_offset_seconds=self.clock_offset,
+                    market_streams=len(self.stream_ids), transport='WebSocket oficial')
+
+    def health_reason(self):
+        if not self.authenticated: return 'Conta desconectada.'
+        if self.last_response_at is None or time.time() - self.last_response_at > 45:
+            return 'Conexão sem resposta recente. Entrada descartada.'
+        if self.latency_ms is None or self.latency_ms > 3000:
+            return 'Latência da corretora acima de 3 segundos. Entrada descartada.'
+        return None
 
     async def open(self):
         await self.close()
         self.check_authorization()
         if not self.configured or not re.fullmatch(r'[A-Za-z0-9_-]{2,80}', self.account):
-            raise BrokerError('Abra Contas e segurança no dashboard e cadastre o App ID da Deriv, o ID da conta e o token PAT para a conta selecionada.')
+            raise BrokerAuthError('Configure a autorização e a conta em Multicontas no dashboard antes de conectar.')
         try:
             async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-                headers={'Authorization':'Bearer '+self.token}
-                if self.auth_type=='pat':headers['Deriv-App-ID']=self.app_id
+                headers = {'Authorization': 'Bearer ' + self.token}
+                if self.auth_type == 'pat': headers['Deriv-App-ID'] = self.app_id
                 r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp', headers=headers)
+                if r.status_code == 429:
+                    raw = r.headers.get('retry-after', '60')
+                    raise BrokerRateLimitError(retry_after=float(raw) if raw.isdigit() else 60)
+                if r.status_code >= 500:
+                    raise BrokerTransportError(f'Deriv temporariamente indisponível no acesso OTP (HTTP {r.status_code}).')
                 if r.status_code != 200:
-                    if self.auth_type=='oauth' and r.status_code==401:
-                        raise BrokerError('Autorização OAuth recusada ou expirada. Autorize novamente em Multicontas.')
-                    detail=' Em conta real, confira também se o produto de opções está habilitado na Deriv e autorizado para seu cadastro.' if self.mode=='real' else ''
-                    raise BrokerError(f'Autenticação da conta {self.mode} recusada pela Deriv (HTTP {r.status_code}). Confira a autorização e a conta selecionada no painel.'+detail)
-                url = account_url(r.json()['data']['url'],self.mode)
-            self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, max_size=2**22)
-            self.authenticated_demo = self.mode=='demo'
+                    raise BrokerAuthError(f'Autorização da conta {self.mode} recusada (HTTP {r.status_code}). Confira Multicontas e a habilitação do produto de opções na Deriv.')
+                url = account_url(r.json()['data']['url'], self.mode)
+            self.ws = await connect(url, open_timeout=15, ping_interval=20, ping_timeout=20, close_timeout=3, max_size=2**22)
+            self.multiplex = True
+            self.authenticated_demo = self.mode == 'demo'
             self.authenticated = True
+            self.connected_at = time.time()
+            self.reader = asyncio.create_task(self._read_messages())
             await self.balance()
+            await self.heartbeat()
         except BrokerError:
-            await self.close(); raise
+            await self.close()
+            raise
+        except (httpx.TransportError, OSError, TimeoutError, ConnectionClosed):
+            await self.close()
+            raise BrokerTransportError('Falha de rede ao conectar à Deriv. Uma nova URL OTP será solicitada na recuperação.') from None
         except Exception:
             await self.close()
-            raise BrokerError('Não foi possível conectar à conta selecionada. Verifique rede, conta e credenciais.') from None
+            raise BrokerDataError('Resposta de autenticação/conexão inválida. Confira a autorização em Multicontas.') from None
 
     async def close(self):
-        self.authenticated_demo = False
-        self.authenticated = False
-        if self.ws:
-            await self.ws.close()
-        self.ws = None
+        self.authenticated_demo = self.authenticated = False
+        ws, reader = self.ws, self.reader
+        self.ws = self.reader = None
+        self.multiplex = False
+        self.last_ping = 0
+        self.market.clear(); self.stream_ids.clear(); self.stream_times.clear(); self.stream_errors.clear()
+        for future in self.pending.values():
+            if not future.done(): future.set_exception(BrokerTransportError(sent=True))
+        self.pending.clear()
+        if reader and reader is not asyncio.current_task():
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception): await reader
+        if ws:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(4): await ws.close()
+
+    async def _read_messages(self):
+        try:
+            while True:
+                data = json.loads(await self.ws.recv())
+                if not isinstance(data, dict): raise ValueError()
+                self.last_response_at = time.time()
+                self._stream_update(data)
+                future = self.pending.get(data.get('req_id'))
+                if future is not None and not future.done(): future.set_result(data)
+        except asyncio.CancelledError: raise
+        except Exception:
+            self.authenticated = self.authenticated_demo = False
+            for future in list(self.pending.values()):
+                if not future.done(): future.set_exception(BrokerTransportError('Leitura do WebSocket interrompida. Reconexão necessária.', sent=True))
+
+    def _stream_update(self, data):
+        raw = data.get('ohlc')
+        if not isinstance(raw, dict): return
+        symbol = raw.get('symbol') or raw.get('underlying_symbol')
+        if symbol not in self.market: return
+        try:
+            if int(raw.get('granularity', 60)) != 60: raise ValueError()
+            candle = Candle.model_validate({**raw, 'epoch': int(raw.get('open_time', int(raw['epoch']) // 60 * 60))})
+            rows = {c.epoch: c for c in self.market[symbol]}
+            # Delayed frames cannot replace candles already used by a newer bar.
+            if rows and candle.epoch < max(rows): return
+            rows[candle.epoch] = candle
+            self.market[symbol] = [rows[k] for k in sorted(rows)[-500:]]
+            self.stream_times[symbol] = time.monotonic()
+            sid = data.get('subscription', {}).get('id')
+            if isinstance(sid, str): self.stream_ids[symbol] = sid
+            self.stream_errors.discard(symbol)
+        except (ValueError, TypeError, KeyError): self.stream_errors.add(symbol)
 
     async def rpc(self, payload):
         if not self.ws or not self.authenticated:
-            raise BrokerError('Conta desconectada.')
+            raise BrokerTransportError('Conta desconectada. Aguardando recuperação.')
         async with self.lock:
-            if 'proposal' in payload or 'buy' in payload:self.check_authorization()
+            if 'proposal' in payload or 'buy' in payload: self.check_authorization()
             return await self._request(self.ws, payload)
 
+    def _refusal(self, data, payload, *, account_connection=True):
+        error = data.get('error')
+        if not error: return
+        code = re.sub(r'[^A-Za-z0-9_-]', '', str(error.get('code', 'Desconhecido')))[:80]
+        if code in ('RateLimit', 'TooManyRequests'): raise BrokerRateLimitError()
+        if code in ('AuthorizationRequired', 'InvalidToken', 'TokenExpired', 'InvalidSession'):
+            if account_connection:self.authenticated = self.authenticated_demo = False
+            raise BrokerAuthError('Deriv recusou a autorização (' + code + '). Renove em Multicontas.')
+        operation = next((key for key in ('ticks_history','active_symbols','contracts_for','time','balance','ping','proposal','buy','proposal_open_contract') if key in payload), 'solicitação')
+        symbol = payload.get('ticks_history') or payload.get('underlying_symbol') or payload.get('contracts_for')
+        context = ' (' + symbol + ')' if isinstance(symbol, str) and re.fullmatch(r'\w{2,30}', symbol) else ''
+        help_text = {'InsufficientBalance':'Saldo insuficiente na conta. Reduza a entrada ou confira o saldo.',
+            'MarketIsClosed':'Mercado fechado. Aguarde a abertura.',
+            'ContractBuyValidationError':'Confira vencimento, valor e disponibilidade do contrato para esta conta.',
+            'InvalidContractProposal':'Cotação expirada ou indisponível. Aguarde um novo sinal.'}.get(code, 'Confira ativo, vencimento e permissões do produto na conta Deriv.')
+        raise BrokerRequestError(f'Deriv recusou {operation}{context}: {code}. ' + help_text)
+
     async def _request(self, ws, payload):
-        bucket='trade' if any(k in payload for k in ('proposal','proposal_open_contract','buy','sell')) else 'data'
-        window=self.request_windows[bucket];now=time.monotonic()
-        while window and window[0]<=now-60:window.popleft()
-        if len(window)>=(70 if bucket=='trade' else 200):
-            raise BrokerError('Limite preventivo de chamadas da API atingido. Reduza análises/consultas desta conta e aguarde um minuto; nenhuma solicitação reenviada.')
-        window.append(now)
-        self.req_id += 1
-        rid = self.req_id
-        await ws.send(json.dumps({**payload, 'req_id': rid}))
-        async with asyncio.timeout(15):
-            while True:
-                data = json.loads(await ws.recv())
-                if data.get('req_id') != rid:
-                    continue
-                if data.get('error'):
-                    code = str(data['error'].get('code', 'Desconhecido'))
-                    safe = re.sub(r'[^A-Za-z0-9_-]', '', code)[:80]
-                    operation=next((key for key in ('ticks_history','active_symbols','contracts_for','time','balance','proposal','buy','proposal_open_contract') if key in payload),'solicitação')
-                    symbol=payload.get('ticks_history') or payload.get('underlying_symbol') or payload.get('contracts_for')
-                    context=' ('+symbol+')' if isinstance(symbol,str) and re.fullmatch(r'\w{2,30}',symbol) else ''
-                    help_text={'InsufficientBalance':'Saldo insuficiente na conta. Reduza a entrada ou confira o saldo.',
-                        'MarketIsClosed':'Mercado fechado. Aguarde a abertura.',
-                        'ContractBuyValidationError':'Confira vencimento, valor e disponibilidade do contrato para esta conta.',
-                        'InvalidContractProposal':'Cotação expirada ou indisponível. Aguarde um novo sinal.',
-                        'RateLimit':'Limite da API atingido. Reduza a quantidade de consultas e aguarde.',
-                        'AuthorizationRequired':'Renove a autorização em Multicontas.',
-                        'InvalidToken':'Renove a autorização em Multicontas.'}.get(safe,'Confira ativo, vencimento e permissões do produto na conta Deriv.')
-                    raise BrokerRequestError(f'Deriv recusou {operation}{context}: {safe}. '+help_text)
-                return data
+        bucket = 'trade' if any(k in payload for k in ('proposal','proposal_open_contract','buy','sell')) else 'data'
+        # Documented application ping/forget are exempt from these API buckets.
+        if not any(k in payload for k in ('ping','forget','forget_all')):
+            window = self.request_windows[bucket]; now = time.monotonic()
+            while window and window[0] <= now - 60: window.popleft()
+            if len(window) >= (70 if bucket == 'trade' else 200):
+                raise BrokerRateLimitError(retry_after=60-(now-window[0]))
+            window.append(now)
+        self.req_id += 1; rid = self.req_id
+        started = time.monotonic(); sent = False; future = None
+        try:
+            if self.multiplex and ws is self.ws:
+                future = asyncio.get_running_loop().create_future(); self.pending[rid] = future
+            sent = True  # send can partially transmit before it raises: conservative for buys
+            await ws.send(json.dumps({**payload, 'req_id': rid}))
+            async with asyncio.timeout(15):
+                if future is not None: data = await future
+                else:
+                    while True:
+                        data = json.loads(await ws.recv())
+                        if data.get('req_id') == rid: break
+            if not isinstance(data, dict): raise ValueError()
+            if ws is self.ws:
+                self.last_response_at = time.time()
+                self.latency_ms = round((time.monotonic()-started)*1000, 1)
+            self._refusal(data, payload, account_connection=ws is self.ws)
+            return data
+        except BrokerError: raise
+        except (TimeoutError, OSError, ConnectionClosed, httpx.TransportError):
+            if ws is self.ws:self.authenticated = self.authenticated_demo = False
+            raise BrokerTransportError('Resposta da Deriv não recebida no prazo ou conexão interrompida.', sent=sent) from None
+        except (ValueError, TypeError, KeyError):
+            # A malformed purchase response must be reconciled, never called rejected.
+            raise BrokerTransportError('Resposta inválida da Deriv; confirmação não confiável.', sent=sent) from None
+        finally:
+            self.pending.pop(rid, None)
+            if future is not None and not future.done(): future.cancel()
+
+    async def heartbeat(self):
+        if time.monotonic()-self.last_ping < 30: return
+        data = await self.rpc({'ping': 1})
+        if data.get('ping') != 'pong': raise BrokerDataError('Heartbeat inválido da Deriv.')
+        self.last_ping = time.monotonic()
+
+    async def server_time(self):
+        local = time.time(); started = time.monotonic()
+        value = float((await self.rpc({'time': 1}))['time'])
+        elapsed = time.monotonic()-started
+        if not math.isfinite(value): raise BrokerDataError('Relógio inválido retornado pela corretora.')
+        if elapsed > 3: raise BrokerDegradedError('Consulta de relógio demorou mais de 3 segundos. Aguardando conexão estável, sem entrar atrasado.')
+        self.clock_offset = round(value-(local+elapsed/2), 3)
+        # Engine still performs the independent VPS clock guard at receipt time.
+        return value+elapsed/2
 
     async def balance(self):
-        data = (await self.rpc({'balance': 1}))['balance']
-        self.currency = data['currency']
-        self.balance_value = float(data['balance'])
-        return data
+        try:
+            data = (await self.rpc({'balance': 1}))['balance']
+            currency = data['currency']; value = float(data['balance'])
+            if not isinstance(currency, str) or not re.fullmatch(r'[A-Z]{3,8}', currency) or not math.isfinite(value) or value < 0: raise ValueError()
+            self.currency = currency; self.balance_value = value
+            return data
+        except (ValueError, TypeError, KeyError): raise BrokerDataError('Saldo/moeda inválidos retornados pela Deriv.') from None
 
     async def candles(self, symbol):
-        data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest'})
+        # Unit adapters without a background reader keep the ordinary correlated RPC.
+        stream = self.multiplex
+        if stream and symbol in self.market and symbol not in self.stream_errors and time.monotonic()-self.stream_times.get(symbol, 0) <= 15:
+            return list(self.market[symbol])
+        if stream and symbol in self.stream_ids:
+            await self.rpc({'forget': self.stream_ids.pop(symbol)})
+        data = await self.rpc({'ticks_history': symbol, 'style': 'candles', 'granularity': 60, 'count': 500, 'end': 'latest', **({'subscribe': 1} if stream else {})})
         try:
-            rows=data['candles']
-            if not isinstance(rows,list):raise ValueError()
-            return [Candle.model_validate(c) for c in rows]
-        except (ValueError,TypeError,KeyError):
-            raise BrokerError('A Deriv retornou velas inválidas para o par selecionado. Novas entradas interrompidas.') from None
+            rows = data['candles']
+            if not isinstance(rows, list) or not rows: raise ValueError()
+            candles = [Candle.model_validate(c) for c in rows]
+            if stream:
+                if symbol not in self.market and len(self.market) >= 100: raise BrokerDataError('Limite de 100 assinaturas por conta. Remova análises antes de adicionar outras.')
+                self.market[symbol] = candles; self.stream_times[symbol] = time.monotonic(); self.stream_errors.discard(symbol)
+                sid = data.get('subscription', {}).get('id')
+                if isinstance(sid, str): self.stream_ids[symbol] = sid
+            return candles
+        except (ValueError, TypeError, KeyError):
+            raise BrokerDataError('A Deriv retornou velas inválidas para o par selecionado. Novas entradas interrompidas.') from None
+
+    async def sync_market(self, symbols):
+        for symbol in set(self.market)-set(symbols):
+            sid = self.stream_ids.pop(symbol, None)
+            if sid: await self.rpc({'forget': sid})
+            self.market.pop(symbol, None); self.stream_times.pop(symbol, None); self.stream_errors.discard(symbol)
 
     async def validate_symbols(self, symbols):
         """Use the provider catalog; never guess or silently change a configured asset."""

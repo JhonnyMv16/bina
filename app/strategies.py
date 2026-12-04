@@ -129,7 +129,7 @@ class Strategy:
 
 class StrategyStore:
     def __init__(self,journal):
-        self.journal=journal;self.db=journal.db
+        self.journal=journal;self.db=journal.shared.db if journal.shared else journal.db
         self.db.execute('CREATE TABLE IF NOT EXISTS strategies(id TEXT PRIMARY KEY,source TEXT NOT NULL,sha256 TEXT NOT NULL UNIQUE,created REAL NOT NULL)')
         columns={r['name'] for r in self.db.execute('PRAGMA table_info(strategies)')}
         if 'kind' not in columns:self.db.execute("ALTER TABLE strategies ADD COLUMN kind TEXT NOT NULL DEFAULT 'json'")

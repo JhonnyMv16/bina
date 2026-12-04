@@ -151,3 +151,11 @@ AIAdvisor compartilha o protocolo de rede em request_direction. O diagnóstico a
 Erro da IA chama stop_pair no ativo, sem parar estratégias comuns. Há bloqueio compartilhado por assinatura da configuração para evitar chamadas repetidas/consumo de cota após recusa. Renovações de prompt/credencial invalidam esse bloqueio; erros de uma configuração antiga não bloqueiam a nova. Códigos HTTP/parametrização são sanitizados por lista permitida. Erros dos outros serviços continuam com suas guardas anteriores.
 
 Campos públicos de capacidade foram renomeados para entradas aguardando resultado, sem alterar max_open_trades/max_open_stake nem os controles financeiros.
+
+## Expansão de corretoras e transporte 3.6
+
+[Auditoria prévia](AUDITORIA_3_6.md) e [guia técnico completo](CORRETORAS.md). app/brokers fornece protocolo, catálogo de evidências e fábrica de código confiável. Só Deriv está registrado para executar; navegador não é adaptador financeiro. Fleet mantém motores independentes e preserva os IDs Deriv. Para novos provedores, Journal(..., shared=root, provider=...) separa banco financeiro, compartilhando configurações namespaced e biblioteca. Estratégias/IA continuam comuns sem acesso a credenciais de corretora. Consultas de catálogo na UI usam account_key e invalidam respostas de uma conta anteriormente escolhida.
+
+Deriv passa a usar leitor dedicado/correlação de futures, streams OHLC e cache validado. Ping de aplicação, RTT, relógio ajustado por percurso, quotas/backoff e erros tipados orientam Engine.run. connection_events persiste categorias sanitizadas por conta. A compra já persistida com resposta de transporte perdida continua uncertain. Apenas quedas transitórias permitem a retomada autorizada. A origem de dados é sempre a do adaptador daquela conta.
+
+browser-agent é container independente com Chromium iniciado sob demanda, perfis privados e UDS; o web faz gateway admin/CSRF para imagens e ações humanas. Não recebe banco, .env ou cofre do app. EgressProxy fixa IP público por conexão e bloqueia rede privada/loopback/metadados. Não intercepta TLS. Limites de contexto/páginas/idle/recursos não são garantia de capacidade da VPS. A indisponibilidade do serviço não impede startup ou negociação Deriv.
