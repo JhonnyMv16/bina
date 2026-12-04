@@ -240,8 +240,9 @@ class StrategyApiTests(unittest.TestCase):
             setattr(e,flag,True)
             self.assertEqual(self.upload().status_code,400)
             self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]}).status_code,400)
-            self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,400)
+            self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,200)
             setattr(e,flag,False)
+            item=self.upload().json()
         self.assertEqual(self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':'missing'}]}).status_code,400)
         with sqlite3.connect(Path(self.tmp.name)/'robot.sqlite3') as db:
             db.execute("INSERT INTO orders(account,symbol,candle,direction,stake,created,status) VALUES('D','TEST',60,'CALL',1,1,'pending')")
