@@ -139,7 +139,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.9.1'}
+async def health():return {'ok':True,'version':'3.9.2'}
 
 
 @app.get('/login')
@@ -240,7 +240,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.9.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.9.2',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -838,7 +838,6 @@ async def strategy_source(strategy_id:str):
 async def strategy_remove(strategy_id:str,user=Depends(administrator)):
     e=app.state.engine
     async with e.gate:
-        strategy_idle(e)
         if app.state.fleet.uses(strategy_id):raise ValueError('Estratégia associada a uma operação. Remova a associação antes de excluir.')
         e.strategies.remove(strategy_id)
         e.journal.log(f"Estratégia {strategy_id} removida por {user['username']}. Ordens e relatórios preservados.")
@@ -872,6 +871,14 @@ async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),accou
     return app.state.fleet.resolve(account_key).journal.history(limit,offset)
 
 
+@app.post('/api/history/clear',dependencies=[Depends(administrator)])
+async def clear_history(account_key:str=Query('',max_length=64),symbol:str|None=Query(None,max_length=30)):
+    journal=app.state.fleet.resolve(account_key).journal
+    count=journal.clear_visible_history(symbol)
+    journal.log('Histórico exibido limpo'+(' de '+symbol if symbol else '')+'; registros financeiros e limites preservados.')
+    return {'ok':True,'cleared':count}
+
+
 @app.get('/api/history',dependencies=[Depends(authenticated)])
 async def detailed_history(limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge=0),date_from:date|None=None,date_to:date|None=None,
     status:Literal['pending','open','uncertain','rejected','settled']|None=None,symbol:str|None=Query(None,max_length=30),account_key:str=Query('',max_length=64)):
@@ -879,7 +886,7 @@ async def detailed_history(limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge
     if date_from and date_to and date_to<date_from:raise ValueError('A data final deve ser igual ou posterior à inicial.')
     start=datetime.combine(date_from,datetime.min.time(),tzinfo=TZ).timestamp() if date_from else None
     end=datetime.combine(date_to+timedelta(days=1),datetime.min.time(),tzinfo=TZ).timestamp() if date_to else None
-    journal=app.state.fleet.resolve(account_key).journal;filters=dict(start=start,end=end,status=status,symbol=symbol or None)
+    journal=app.state.fleet.resolve(account_key).journal;filters=dict(start=start,end=end,status=status,symbol=symbol or None,visible_only=True)
     return dict(items=journal.history(limit,offset,**filters),total=journal.history(count_only=True,**filters),limit=limit,offset=offset,timezone='America/Bahia')
 
 

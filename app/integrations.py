@@ -25,6 +25,7 @@ class TelegramInput(BaseModel):
     results: bool=True
     errors: bool=True
     connection: bool=True
+    analysis_started: bool=True
     limits: bool=True
 
     @field_validator('token','chat_id',mode='before')
@@ -85,6 +86,7 @@ class Telegram:
             raise ValueError('Informe Chat ID e token do bot para ativar os alertas.')
         if previous.get('chat_id')!=value.chat_id or value.token or not value.enabled:
             self.journal.db.execute("UPDATE notifications SET status='cancelled' WHERE status='queued'")
+        if not value.analysis_started:self.journal.db.execute("UPDATE notifications SET status='cancelled' WHERE status='queued' AND category='analysis_started'")
         self.journal.save_integration('telegram',config)
         self.last_error=''
 

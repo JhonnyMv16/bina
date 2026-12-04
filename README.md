@@ -1,3 +1,7 @@
+# BINA 3.9.2
+
+Botões com contraste corrigido; remoção de versões sem uso disponível mesmo com outras análises ativas. Telegram: mensagens compactas sem prefixo BINA e opção independente Análise iniciada. Histórico → Limpar histórico limpa a lista da conta; Operações → menu da moeda → Limpar histórico do par limpa a lista daquele ativo. Pendências, livro financeiro, exportação, estatísticas e limites são preservados; limpeza visual não cria novo ciclo. Apenas admin pode limpar.
+
 # BINA 3.9.1
 
 Operações: barra compacta e **Excluir selecionadas** (admin). Exclusão exige alvo parado e sem contrato pendente, preserva histórico e ciclos e informa falhas por moeda. Mensagem de contratos indisponíveis distingue ausência de CALL/PUT de duração incompatível.

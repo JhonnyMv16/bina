@@ -39,3 +39,5 @@ details.card>summary{font-size:13px;font-weight:600;color:#516379}details.card[o
 #operationsPage .operation-controls{justify-content:flex-end}
 #operationsPage .operation-controls .row-menu{flex:0 0 auto}
 @media(max-width:650px){#operationsPage .bulk-toolbar{gap:8px}#operationsPage .bulk-toolbar button{flex:0 0 auto}#operationsPage .bulk-toolbar label{flex:0 0 auto}#operationsPage .bulk-toolbar #bulkCount{font-size:11px}}
+
+button.text-link{background:transparent;color:#087568;border:1px solid #c5d8d4;padding:5px 9px;font-size:12px;width:auto}button.text-link:disabled{color:#506865;background:#edf1f0;opacity:1}.strategy-tile-head{flex-wrap:wrap}.strategy-tile-head>button{margin-left:auto;font-size:11px;padding:5px 8px}.row-menu-options button{color:#25384c;background:white}#toast{max-width:380px;padding:10px 14px;font-size:12px;line-height:1.45}#toast:empty{display:none}

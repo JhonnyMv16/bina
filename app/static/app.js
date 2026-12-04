@@ -8,7 +8,7 @@ const form=$('limitsForm');
 let limitsMode=null,limitsAccount='';
 const money=n=>n==null?'—':Number(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const date=n=>new Date(n*1000).toLocaleString('pt-BR',{timeZone:'America/Bahia',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-function toast(message){$('toast').textContent=message;$('toast').hidden=false;setTimeout(()=>{$('toast').hidden=true},7000)}
+let toastTimer;function toast(message){const box=$('toast');if(!box.hidden&&box.textContent===message)return;clearTimeout(toastTimer);box.textContent=message;box.hidden=false;toastTimer=setTimeout(()=>{box.hidden=true},5000)}
 async function api(path,method='GET',body){
  const headers={'X-Robot-Request':'1'};
  if(body&&!(body instanceof FormData))headers['Content-Type']='application/json';
@@ -211,7 +211,7 @@ $('closeMenu').addEventListener('click',()=>{$('sidebar').classList.remove('open
 function libraryLocked(s=state){return !!(s&&(s.running||s.evaluating||s.unresolved))||fleet.accounts.some(c=>c.running||c.evaluating||c.unresolved)||!!fleet.orphan_orders?.length}
 function updateLibraryLock(s=state){
  const locked=libraryLocked(s);if(!$('strategiesPage'))return;$('strategyLockHint').hidden=!locked;
- for(const button of document.querySelectorAll('#strategiesPage [data-strategy-mutation]'))button.disabled=libraryBusy||locked||button.dataset.inUse==='true';
+ for(const button of document.querySelectorAll('#strategiesPage [data-strategy-mutation]'))button.disabled=libraryBusy||button.dataset.inUse==='true';
  $('importStrategy').disabled=libraryBusy||locked;$('validateStrategy').disabled=libraryBusy;
 }
 async function loadStrategies(){strategyCatalog=await api('strategies');renderStrategies()}
@@ -228,7 +228,7 @@ function renderStrategies(){
    const download=document.createElement('a');download.className='strategy-menu-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar '+(item.format==='python'?'Python':'JSON');
    const remove=document.createElement('button');remove.type='button';remove.textContent='Remover versão';remove.dataset.strategyMutation='true';remove.dataset.inUse=String(!!item.used_by.length);remove.title=item.used_by.length?'Esta versão está associada a operações.':'';
    remove.addEventListener('click',async()=>{if(!window.confirm('Remover '+item.name+' v'+item.version+'? O histórico será preservado.'))return;libraryBusy=true;updateLibraryLock();try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadStrategies();toast('Versão removida.')}catch(err){toast(err.message)}finally{libraryBusy=false;updateLibraryLock();await refresh()}});
-   options.append(download,remove);menu.append(summary,options);head.append(menu);
+   options.append(download);menu.append(summary,options);head.append(menu);remove.className="secondary compact";head.append(remove);
   }
   const title=document.createElement('h3'),description=document.createElement('p');title.textContent=item.name;description.className='strategy-description';description.textContent=item.description;
   const bottom=document.createElement('div');bottom.className='strategy-tile-bottom';const usage=document.createElement('span');usage.className='strategy-use'+(item.used_by.length?' in-use':'');usage.textContent=item.used_by.length?'Em uso em '+item.used_by.length+' '+(item.used_by.length===1?'ativo':'ativos'):'Disponível';bottom.append(usage);

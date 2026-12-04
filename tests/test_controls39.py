@@ -96,6 +96,13 @@ class ControlsAPITests(unittest.TestCase):
         r=self.c.post('/api/operations/batch',headers=self.h,json=dict(action='delete',targets=targets));self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()['succeeded'],1);self.assertEqual(r.json()['failed'],2)
         self.assertEqual(len(self.c.portal.call(self.e.operations.get)),2);self.assertEqual(len(self.c.portal.call(self.e.journal.history)),1)
         self.assertTrue(self.e.is_active(PAIRS[0]))
+    def test_unused_strategy_can_be_removed_while_other_analyses_run(self):
+        items=self.c.get('/api/strategies').json()['items'];item=next(i for i in items if i['name'].startswith('CRT M1'))
+        self.e.running=True
+        r=self.c.delete('/api/strategies/'+item['id'],headers=self.h);self.assertEqual(r.status_code,200,r.text);self.assertTrue(self.e.running)
+    def test_clear_history_admin_csrf_and_scope(self):
+        self.assertEqual(self.c.post('/api/history/clear').status_code,403)
+        self.assertEqual(self.c.post('/api/history/clear',headers=self.h).status_code,200)
     def test_crt_available_on_site_without_assignment_and_downloadable(self):
         items=self.c.get('/api/strategies').json()['items']
         self.assertEqual(len([i for i in items if i['name'].startswith('CRT M1')]),2)

@@ -69,7 +69,7 @@ class Engine:
         if self.notifier:
             mode=getattr(self.broker,'mode','demo').upper()
             provider=getattr(self.broker,'provider','deriv')
-            self.notifier.emit(category,f'BINA · {provider} · {mode} · {self.broker.account}\n{message}',provider+':'+self.broker.account+':'+key if key else None)
+            self.notifier.emit(category,f'{message}\n{provider} · {mode} · {self.broker.account}',provider+':'+self.broker.account+':'+key if key else None)
 
     @property
     def connected(self):
@@ -151,7 +151,7 @@ class Engine:
             else:self.active_symbols=None
             self.running=True;self.reason=f'Análise iniciada: '+', '.join(a.symbol for a in assets)+'.'
             self.journal.log(self.reason+' '+', '.join(a.symbol+' → '+a.strategy_id for a in assets))
-            self.notify('connection',self.reason+' Estratégias experimentais; o dimensionamento de cada par respeita seus limites e configuração de martingale.')
+            self.notify('analysis_started',self.reason)
 
     async def stop(self):
         self.resume_plan=None
@@ -234,7 +234,7 @@ class Engine:
                 if row['symbol'] in self.analysis:self.analysis[row['symbol']]['reason']='Contrato liquidado. Aguardando o próximo sinal.'
                 self.journal.log(f"Contrato {row['contract_id']} liquidado: {profit:+.2f} {self.broker.currency}.")
                 outcome='GANHO' if profit>0 else 'PERDA' if profit<0 else 'EMPATE/DEVOLUÇÃO'
-                self.notify('results',f"{outcome} · {row['symbol']} · contrato {row['contract_id']}\nResultado líquido: {profit:+.2f} {self.broker.currency}",key=f"settled:{row['id']}")
+                self.notify('results',f"{outcome} · {row['symbol']}\n{profit:+.2f} {self.broker.currency}",key=f"settled:{row['id']}")
                 self.last_heartbeat=0
 
     async def cycle(self):
@@ -393,7 +393,7 @@ class Engine:
             if int(cid)<=0 or not math.isfinite(actual) or not 0<actual<=config.stake:raise ValueError('Compra inválida.')
             self.journal.update(oid,status='open',contract_id=cid,stake=actual,opened_at=time.time());state['reason']='Operação aberta; aguardando liquidação.'
             self.journal.log(f'Compra {asset.symbol} {direction}, contrato {cid}, estratégia {meta["name"]} v{meta["version"]}, {actual:.2f} {self.broker.currency}.')
-            self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\nEstratégia: {meta["name"]} v{meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {cid}',key=f'buy:{oid}')
+            self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\n{actual:.2f} {self.broker.currency} · {config.duration_minutes} min',key=f'buy:{oid}')
         except BrokerTransportError as exc:
             self.journal.update(oid,status='uncertain' if exc.sent else 'rejected')
             if exc.sent:

@@ -127,6 +127,7 @@ class Journal:
         CREATE UNIQUE INDEX IF NOT EXISTS unique_contract ON orders(contract_id) WHERE contract_id IS NOT NULL;
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
+        self.db.execute('CREATE TABLE IF NOT EXISTS history_hidden(order_id INTEGER PRIMARY KEY)')
         columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
         for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0"),('execution_details',"TEXT NOT NULL DEFAULT '{}'"),('opened_at','REAL'),('entry_price','REAL'),('exit_price','REAL'),('broker_started_at','REAL'),('broker_expiry_at','REAL'),('broker_settled_at','REAL')]:
             if name not in columns:
@@ -275,13 +276,21 @@ class Journal:
         if self.metrics(now)['gross_loss']+exposure+config.stake>config.daily_loss_limit+1e-9:return 'Orçamento diário de perdas insuficiente: inclui entradas ainda abertas.'
         return None
 
-    def history(self, limit=100, offset=0,start=None,end=None,status=None,symbol=None,count_only=False):
+    def history(self, limit=100, offset=0,start=None,end=None,status=None,symbol=None,count_only=False,visible_only=False):
         scope,params=self.scope()
         where=' WHERE 1=1'+scope;values=list(params)
+        if visible_only:where+=' AND NOT EXISTS(SELECT 1 FROM history_hidden h WHERE h.order_id=orders.id)'
         for condition,value in [('created>=?',start),('created<?',end),('status=?',status),('symbol=?',symbol)]:
             if value is not None:where+=' AND '+condition;values.append(value)
         if count_only:return self.db.execute('SELECT COUNT(*) FROM orders'+where,values).fetchone()[0]
         return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available FROM orders'+where+' ORDER BY id DESC LIMIT ? OFFSET ?',(*values,limit,offset))]
+
+    def clear_visible_history(self,symbol=None):
+        scope,params=self.scope();where=" WHERE status IN ('settled','rejected')"+scope;values=list(params)
+        if symbol:where+=' AND symbol=?';values.append(symbol)
+        before=self.db.total_changes
+        self.db.execute('INSERT OR IGNORE INTO history_hidden(order_id) SELECT id FROM orders'+where,values);self.db.commit()
+        return self.db.total_changes-before
 
     def analytics(self, days=30, now=None):
         now=time.time() if now is None else now
