@@ -114,6 +114,8 @@ class Journal:
         for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0")]:
             if name not in columns:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
+        self.db.execute('CREATE INDEX IF NOT EXISTS orders_pending_scope ON orders(status,account,mode)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS orders_account_results ON orders(account,mode,status,settled,id)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_cycle_scope ON orders(cycle_id,account,mode,symbol,settled,id)')
         # Existing saved configurations keep their previous single-position exposure.
         for row in self.db.execute('SELECT id,value FROM config').fetchall():

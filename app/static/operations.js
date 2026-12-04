@@ -74,12 +74,12 @@ async function pairAction(a,action,c){
  catch(err){toast(err.message)}finally{pairRequests.delete(key);await refresh()}
 }
 function renderSavedOperations(){
- const host=$('analysisCards');host.replaceChildren();let count=0;
+ const host=$('analysisCards'),expanded=new Map([...host.querySelectorAll('.operation-row')].map(row=>[row.dataset.operationKey,{menu:!!row.querySelector('.row-menu')?.open,detail:!!row.querySelector('.operation-detail')?.open}]));host.replaceChildren();let count=0;
  const query=($('operationSearch')?.value||'').toLowerCase();
  for(const c of fleet.accounts)for(const a of c.operations){
   const name=operationSymbols.find(i=>i.symbol===a.symbol)?.name||a.symbol;
   if(!(name+' '+a.symbol+' '+c.account+' '+c.mode).toLowerCase().includes(query))continue;count++;
-  const row=document.createElement('article');row.className='operation-row';
+  const row=document.createElement('article');row.className='operation-row';row.dataset.operationKey=c.key+':'+a.symbol;const previous=expanded.get(row.dataset.operationKey);
   const primary=document.createElement('div');primary.className='operation-identity';
   const icon=document.createElement('span');icon.className='asset-avatar';icon.textContent=name.replace('/','').slice(0,2);
   const titles=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');title.textContent=name;info.textContent=(c.mode==='real'?'Real':'Demo')+' · '+c.account;info.className=c.mode==='real'?'account-real':'';titles.append(title,info);primary.append(icon,titles);
@@ -89,7 +89,7 @@ function renderSavedOperations(){
   const controls=document.createElement('div');controls.className='operation-controls';
   const pending=pairRequests.has(c.key+':'+a.symbol),blocked=c.evaluating||c.exposure.uncertain||pending;
   const start=document.createElement('button');start.type='button';start.className=a.active?'secondary compact':'compact';start.textContent=a.active?'Pausar':'Iniciar';start.dataset.action=a.active?'stop':'start';start.disabled=pending||(!a.active&&(blocked||a.cycle.stopped||!a.enabled||!c.configured||c.auth_expired));start.addEventListener('click',()=>pairAction(a,a.active?'stop':'start',c));controls.append(start);
-  const menu=document.createElement('details');menu.className='row-menu';const summary=document.createElement('summary');summary.textContent='•••';summary.setAttribute('aria-label','Opções de '+name+' na conta '+c.account);menu.append(summary);const options=document.createElement('div');options.className='row-menu-options';
+  const menu=document.createElement('details');menu.className='row-menu';menu.open=!!previous?.menu;const summary=document.createElement('summary');summary.textContent='•••';summary.setAttribute('aria-label','Opções de '+name+' na conta '+c.account);menu.append(summary);const options=document.createElement('div');options.className='row-menu-options';
   function item(text,action,disabled,fn){const b=document.createElement('button');b.type='button';b.textContent=text;b.dataset.action=action;b.disabled=!!disabled;b.addEventListener('click',async()=>{menu.open=false;await fn()});options.append(b)}
   if(profile.role==='admin'){
    item(a.active?'Pausar e editar':'Editar','edit',blocked||a.cycle.open_count,async()=>{
@@ -98,7 +98,7 @@ function renderSavedOperations(){
    if(a.cycle.stopped)item('Novo ciclo','restart',blocked||a.cycle.open_count,()=>pairAction(a,'restart',c));
    item('Remover','remove',blocked||a.active||a.cycle.open_count,async()=>{if(!window.confirm('Remover '+name+' da conta '+c.account+'? O histórico será preservado.'))return;try{await api('operations/asset/'+encodeURIComponent(a.symbol)+'?mode='+c.mode+'&account='+encodeURIComponent(c.account)+'&account_key='+c.key,'DELETE');await refresh()}catch(err){toast(err.message)}});
   }
-  const detail=document.createElement('details');detail.className='operation-detail';const detailTitle=document.createElement('summary');detailTitle.textContent=a.cycle.stopped?a.cycle.stop_reason:a.analysis.reason||'Aguardando início';detail.append(detailTitle);const notes=document.createElement('p');notes.textContent='Ciclo: '+a.cycle.wins+' ganhos, '+a.cycle.losses+' perdas. Perda máxima: '+money(a.max_loss)+'. Meta: '+money(a.profit_target)+'. '+(a.analysis.ai_reason||'');detail.append(notes);
+  const detail=document.createElement('details');detail.className='operation-detail';detail.open=!!previous?.detail;const detailTitle=document.createElement('summary');detailTitle.textContent=a.cycle.stopped?a.cycle.stop_reason:a.analysis.reason||'Aguardando início';detail.append(detailTitle);const notes=document.createElement('p');notes.textContent='Ciclo: '+a.cycle.wins+' ganhos, '+a.cycle.losses+' perdas. Perda máxima: '+money(a.max_loss)+'. Meta: '+money(a.profit_target)+'. '+(a.analysis.ai_reason||'');detail.append(notes);
   const refusal=c.rejections?.find(r=>r.symbol===a.symbol);if(refusal){const note=document.createElement('p');note.className='negative';note.textContent='Última recusa · '+date(refusal.created)+' · '+refusal.reason;detail.append(note)}
   if(options.children.length){menu.append(options);controls.append(menu)}
   row.append(primary,strategy,result,status,controls,detail);host.append(row);

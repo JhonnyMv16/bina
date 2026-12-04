@@ -5,3 +5,6 @@ __pycache__
 *.pyc
 *.zip
 .venv
+
+node_modules/
+ui-artifacts/

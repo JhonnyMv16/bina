@@ -414,12 +414,20 @@ async def connect():
             e.notify('errors','Falha ao conectar à conta. Confira credenciais e rede.',key='connect-error:'+e.broker.account)
             raise
         e.reconnect_needed=False;e.last_heartbeat=0;e.contract_checks.clear();e.last_balance_at=time.time();e.journal.currency=e.broker.currency
-        c=e.journal.integration('account_'+e.broker.mode,{})
-        c['currency']=e.broker.currency;e.journal.save_integration('account_'+e.broker.mode,c)
+        save_account_currency(e)
         e.reason=f'Conta {e.broker.mode} conectada. O robô está parado.'
         e.journal.log(e.reason);e.notify('connection',e.reason)
         await e.settle()
     return {'connected':True}
+
+
+def save_account_currency(e):
+    f=app.state.fleet;key=trading_key(e.broker.mode,e.broker.account)
+    if key in f.registry:
+        f.registry[key]['currency']=e.broker.currency;f.persist()
+    saved=e.journal.integration('account_'+e.broker.mode,{})
+    if saved.get('account_id')==e.broker.account:
+        saved['currency']=e.broker.currency;e.journal.save_integration('account_'+e.broker.mode,saved)
 
 
 @app.get('/api/symbols',dependencies=[Depends(authenticated)])
@@ -558,8 +566,7 @@ async def start_operation(symbol:str,data:CycleRestartInput,mode:Literal['demo',
         if not e.connected:
             await e.broker.open();e.reconnect_needed=False;e.last_heartbeat=0;e.contract_checks.clear()
             e.journal.currency=e.broker.currency;e.last_balance_at=time.time()
-            saved=e.journal.integration('account_'+mode,{})
-            saved['currency']=e.broker.currency;e.journal.save_integration('account_'+mode,saved)
+            save_account_currency(e)
     # start() owns the gate and verifies mode again via this outer expected context.
     await e.start(data.confirm_real,symbol,expected=(mode,account),stop_token=stop_token)
     return {'ok':True,'symbol':symbol}

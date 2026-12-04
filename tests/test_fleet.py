@@ -83,6 +83,11 @@ class FleetAPITests(unittest.TestCase):
         old=first.broker.token
         with self.assertRaisesRegex(ValueError,'Pare as análises'):self.c.portal.call(f.save,'demo',{**value,'account_id':'DEMO123'})
         self.assertEqual(first.broker.token,old)
+        # Another account's currency must never overwrite the legacy primary slot.
+        second=f.get(key);first.broker.currency='USD';second.broker.currency='EUR'
+        self.c.portal.call(self.main.save_account_currency,first);self.c.portal.call(self.main.save_account_currency,second)
+        saved=self.c.portal.call(lambda:f.root.journal.integration('account_demo'))
+        self.assertEqual(saved['currency'],'USD');self.assertEqual(f.registry[key]['currency'],'EUR')
     def test_saved_account_prompt_and_limits_are_preserved_on_reopening(self):
         self.add('real',profit_target=25)
         j=self.engine('real').journal;key=self.accounts['real']['key']
