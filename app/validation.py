@@ -2,7 +2,7 @@
 LABELS={'stake':'Valor por entrada','profit_target':'Meta de lucro deste par','max_loss':'Perda máxima líquida deste par',
 'duration_minutes':'Vencimento (minutos)','fast':'EMA rápida','slow':'EMA lenta','max_trades':'Máximo de entradas no ciclo',
 'max_consecutive_losses':'Máximo de perdas seguidas','min_payout':'Pagamento líquido mínimo (%)','cooldown_seconds':'Intervalo entre entradas (segundos)',
-'allowed_hours':'Horas permitidas','max_open_trades':'Máximo de contratos simultâneos','max_open_stake':'Valor total máximo em contratos abertos',
+'allowed_hours':'Horas permitidas','max_open_trades':'Máximo de entradas aguardando resultado','max_open_stake':'Valor total máximo aguardando resultado',
 'strategy_id':'Estratégia deste par','symbol':'Moeda','assets':'Moedas cadastradas','token':'Token do bot','chat_id':'Destino do Telegram','model':'Modelo de IA','prompt':'Orientação da análise','max_calls_day':'Máximo de chamadas de IA por dia','api_key':'Chave da API'}
 
 def amount(value):return f'{value:.2f}'.replace('.',',')
@@ -13,7 +13,7 @@ def pair_label(symbol):
 
 class CapacityConflict(ValueError):
     def __init__(self,symbol,stake,capacity):
-        super().__init__(f'{pair_label(symbol)}: Valor por entrada = {amount(stake)}, mas o Valor total máximo em contratos abertos da conta = {amount(capacity)} (na moeda da conta). '
+        super().__init__(f'{pair_label(symbol)}: Valor por entrada = {amount(stake)}, mas o Valor total máximo aguardando resultado da conta = {amount(capacity)} (na moeda da conta). '
             f'Reduza a entrada para até {amount(capacity)} em Operações, ou revise esse limite em Capacidade da conta. Nenhum limite foi aumentado automaticamente.')
 
 def field_errors(errors,telegram=False):

@@ -127,7 +127,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.5.0'}
+async def health():return {'ok':True,'version':'3.5.1'}
 
 
 @app.get('/login')
@@ -225,7 +225,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.5.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.5.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),
@@ -484,6 +484,11 @@ async def ai_save(data:AIInput):
         app.state.ai.save(data)
         e.journal.log('Configuração da IA atualizada no painel. Nenhuma consulta ou compra foi enviada ao salvar.')
     return app.state.ai.public()
+
+
+@app.post('/api/ai/test',dependencies=[Depends(administrator)])
+async def ai_test(data:AIInput):
+    return await app.state.ai.test(data)
 
 
 @app.get('/api/operations',dependencies=[Depends(authenticated)])

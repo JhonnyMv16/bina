@@ -141,3 +141,13 @@ UI: um cadastro em dialog, conta por operação, uma ação de iniciar/pausar po
 IA suporta adaptadores fixos OpenAI Responses e Gemini generateContent/JSON Schema, sem ferramentas/código. Chaves segregadas por provedor. Provedor/modelo/prompt são versionados; configuração alterada/desabilitada durante consulta descarta a resposta antes de propor compra. API não chama modelo ao salvar. Cota global diária continua persistida; Gemini gratuito depende do projeto/quota do provedor, nunca há fallback pago automático.
 
 O limitador de chamadas WebSocket é compartilhado por todos os motores da instalação e preservado ao renovar credenciais. A Deriv pode agregar contas do mesmo usuário/aplicativo nos mesmos buckets; não conceder uma cota independente de 220/80 a cada conta. O orçamento local conservador é 200/70 por minuto e inclui consultas públicas feitas pelos adaptadores.
+
+## Biblioteca e teste manual da IA (3.5.1)
+
+A biblioteca renderiza cartões pesquisáveis/filtráveis. Upload em dialog, metadados e guias recolhidos. Apenas mutações são bloqueadas por análises/pendências de qualquer conta; consulta, download e validação de arquivo continuam disponíveis. O backend preserva as guardas da biblioteca.
+
+AIAdvisor compartilha o protocolo de rede em request_direction. O diagnóstico admin POST /api/ai/test aceita rascunho sem persistir, usa dados artificiais, contabiliza tentativas, cota salva, lock e intervalo de 30 segundos. Não acessa Engine/Broker nem autoriza entradas. Um sucesso de diagnóstico só libera o bloqueio de falha da IA quando a configuração corresponde àquela salva; não reativa ativos.
+
+Erro da IA chama stop_pair no ativo, sem parar estratégias comuns. Há bloqueio compartilhado por assinatura da configuração para evitar chamadas repetidas/consumo de cota após recusa. Renovações de prompt/credencial invalidam esse bloqueio; erros de uma configuração antiga não bloqueiam a nova. Códigos HTTP/parametrização são sanitizados por lista permitida. Erros dos outros serviços continuam com suas guardas anteriores.
+
+Campos públicos de capacidade foram renomeados para entradas aguardando resultado, sem alterar max_open_trades/max_open_stake nem os controles financeiros.

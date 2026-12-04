@@ -66,3 +66,9 @@ Migração é idempotente: `trading_accounts` guarda autorizações criptografad
 Gemini é uma opção de API com cota gratuita; OpenAI continua opcional e com faturamento próprio. Sem fallback pago automático. Não reaproveitar chave de um provedor no outro. Prompt/modelo/provedor têm hash; mudar orientação ou desabilitar durante consulta invalida sua resposta antes da proposta. Salvar IA não exige parar o motor inteiro e não chama a API.
 
 `entry_rejections` registra recusas explícitas sanitizadas de proposta/compra; não é perda nem contrato executado. Erro de rede em buy continua uncertain. Não persistir/refletir mensagem bruta de provedor. UI compacta: cadastro em dialog, iniciar/pausar por linha, ações adicionais no menu, ajustes avançados recolhidos. Teste navegador em `tests/check_ui.cjs` com API interceptada, sem rede externa, e preserve verificações financeiras Python.
+
+## Diagnóstico e isolamento de falhas de IA (3.5.1)
+
+`/api/ai/test` é um diagnóstico manual admin com rascunho, sem salvar/habilitar/comprar. Nunca vincular esse botão a Engine.start, operações reais ou avaliação paga automática. Mesmo com enabled=false, pode testar uma chave válida; cada tentativa entra na cota diária salva, com lock e intervalo de 30 segundos. O resultado não comprova rentabilidade. Falha do teste não altera last_reason/last_error das análises em andamento.
+
+Falha de provedor em signal pausa somente pares de IA, preservando as outras estratégias e os ciclos financeiros. O bloqueio compartilhado evita repetir chamadas da configuração recusada. Teste bem-sucedido só libera a configuração correspondente e não inicia pares. Não refletir mensagens brutas do provedor; códigos e campos só de lista permitida. Ao testar, use mocks; não envie chamadas pagas, ordens ou Telegram reais.

@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const pathname=window.location.pathname;
 let fleet={accounts:[],max_assets:100},viewKey='';
 try{viewKey=localStorage.getItem('bina.viewAccount')||''}catch{}
-let loaded=false,busy=false,refreshing=false,state=null,profile=null,strategyCatalog=null;
+let loaded=false,busy=false,refreshing=false,state=null,profile=null,strategyCatalog=null,libraryBusy=false,aiBusy=false,aiFormRevision=0;
 const form=$('limitsForm');
 let limitsMode=null,limitsAccount='';
 const money=n=>n==null?'—':Number(n).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -60,7 +60,7 @@ function renderStatus(s){
  if($('balanceAge'))$('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
  const locked=s.running||s.evaluating||s.unresolved>0;
  if($('limitsFields'))$('limitsFields').disabled=profile?.role!=='admin'||locked;
- if($('strategiesPage'))for(const button of document.querySelectorAll('#strategiesPage button'))button.disabled=locked||button.dataset.inUse==='true';
+ if($('strategiesPage'))updateLibraryLock(s);
  if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}limitsMode=s.mode;limitsAccount=s.account;loaded=true}
  if($('trades')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));cell(tr,t.cycle_id||'Anterior');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
@@ -205,36 +205,65 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('sidebar').classL
 document.addEventListener('click',e=>{if(!$('sidebar').contains(e.target)&&!$('menu').contains(e.target)){$('sidebar').classList.remove('open');$('menu').setAttribute('aria-expanded','false')}});
 $('closeMenu').addEventListener('click',()=>{$('sidebar').classList.remove('open');$('menu').setAttribute('aria-expanded','false');$('menu').focus()});
 
-async function loadStrategies(){
- strategyCatalog=await api('strategies');
- $('strategyRows').replaceChildren();$('strategyCount').textContent=strategyCatalog.items.length+' estratégias';
- for(const item of strategyCatalog.items){
-  const tr=document.createElement('tr'),name=document.createElement('td'),title=document.createElement('strong'),description=document.createElement('p');title.textContent=item.name;description.textContent=item.description;description.className='subtle';name.append(title,description);tr.append(name);cell(tr,item.version);cell(tr,item.required_candles+' velas');
-  const modes=item.used_by.map(use=>(use.mode==='real'?'Real: ':'Demo: ')+use.symbol);cell(tr,modes.join(' / ')||'Não selecionada');
-  const td=document.createElement('td');
-  if(item.builtin)td.textContent='Integrada ao sistema';
-  else{
-   const download=document.createElement('a');download.className='text-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent=item.format==='python'?'Baixar Python':'Baixar JSON';
-   const remove=document.createElement('button');remove.type='button';remove.className='secondary compact';remove.textContent='Remover';remove.disabled=!!modes.length;remove.dataset.inUse=String(!!modes.length);
-   remove.addEventListener('click',async()=>{if(!window.confirm('Remover a versão '+item.name+'? Ordens e relatórios serão preservados.'))return;remove.disabled=true;try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadStrategies();toast('Versão removida.')}catch(err){toast(err.message)}finally{await refresh()}});
-   td.append(download,remove);
-  }
-  tr.append(td);$('strategyRows').append(tr);
- }
+function libraryLocked(s=state){return !!(s&&(s.running||s.evaluating||s.unresolved))||fleet.accounts.some(c=>c.running||c.evaluating||c.unresolved)||!!fleet.orphan_orders?.length}
+function updateLibraryLock(s=state){
+ const locked=libraryLocked(s);if(!$('strategiesPage'))return;$('strategyLockHint').hidden=!locked;
+ for(const button of document.querySelectorAll('#strategiesPage [data-strategy-mutation]'))button.disabled=libraryBusy||locked||button.dataset.inUse==='true';
+ $('importStrategy').disabled=libraryBusy||locked;$('validateStrategy').disabled=libraryBusy;
 }
+async function loadStrategies(){strategyCatalog=await api('strategies');renderStrategies()}
+function renderStrategies(){
+ if(!strategyCatalog)return;const query=($('strategySearch').value||'').trim().toLocaleLowerCase('pt-BR'),type=$('strategyType').value;
+ const items=strategyCatalog.items.filter(i=>(type==='all'||i.format===type)&&(i.name+' '+i.description).toLocaleLowerCase('pt-BR').includes(query));
+ $('strategyCount').textContent=strategyCatalog.items.length+' estratégias';$('strategyRows').replaceChildren();$('strategyEmpty').hidden=!!items.length;
+ for(const item of items){
+  const card=document.createElement('article');card.className='strategy-tile';card.dataset.strategyId=item.id;
+  const head=document.createElement('div');head.className='strategy-tile-head';const format=document.createElement('span');format.className='format-tag format-'+item.format;format.textContent=({builtin:'INTEGRADA',json:'JSON',python:'PYTHON',ai:'IA'})[item.format]||item.format;
+  const version=document.createElement('span');version.className='strategy-tile-version';version.textContent='v'+item.version;head.append(format,version);
+  if(!item.builtin){
+   const menu=document.createElement('details');menu.className='row-menu';const summary=document.createElement('summary');summary.textContent='•••';summary.setAttribute('aria-label','Opções de '+item.name);const options=document.createElement('div');options.className='row-menu-options';
+   const download=document.createElement('a');download.className='strategy-menu-link';download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar '+(item.format==='python'?'Python':'JSON');
+   const remove=document.createElement('button');remove.type='button';remove.textContent='Remover versão';remove.dataset.strategyMutation='true';remove.dataset.inUse=String(!!item.used_by.length);remove.title=item.used_by.length?'Esta versão está associada a operações.':'';
+   remove.addEventListener('click',async()=>{if(!window.confirm('Remover '+item.name+' v'+item.version+'? O histórico será preservado.'))return;libraryBusy=true;updateLibraryLock();try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadStrategies();toast('Versão removida.')}catch(err){toast(err.message)}finally{libraryBusy=false;updateLibraryLock();await refresh()}});
+   options.append(download,remove);menu.append(summary,options);head.append(menu);
+  }
+  const title=document.createElement('h3'),description=document.createElement('p');title.textContent=item.name;description.className='strategy-description';description.textContent=item.description;
+  const bottom=document.createElement('div');bottom.className='strategy-tile-bottom';const usage=document.createElement('span');usage.className='strategy-use'+(item.used_by.length?' in-use':'');usage.textContent=item.used_by.length?'Em uso em '+item.used_by.length+' '+(item.used_by.length===1?'ativo':'ativos'):'Disponível';bottom.append(usage);
+  if(item.format==='ai'){const link=document.createElement('a');link.href='/ai';link.textContent='Configurar IA ↗';bottom.append(link)}else{const candles=document.createElement('span');candles.className='subtle';candles.textContent=item.required_candles+' velas';bottom.append(candles)}
+  const details=document.createElement('details');details.className='strategy-info';const summary=document.createElement('summary');summary.textContent='Ver detalhes';const full=document.createElement('p');full.textContent=item.description;const minimum=document.createElement('p');minimum.textContent='Histórico mínimo: '+item.required_candles+' velas fechadas.';details.append(summary,full,minimum);
+  if(item.used_by.length){const list=document.createElement('ul');for(const u of item.used_by){const li=document.createElement('li');li.textContent=(u.mode==='real'?'Real':'Demo')+(u.account?' · '+u.account:'')+' · '+u.symbol;list.append(li)}details.append(list)}
+  if(!item.builtin){const hash=document.createElement('code');hash.textContent='SHA-256: '+item.sha256;details.append(hash)}
+  card.append(head,title,description,bottom,details);$('strategyRows').append(card);
+ }
+ updateLibraryLock();
+}
+function openStrategyUpload(){const form=$('strategyUpload');form.reset();$('strategyValidation').hidden=true;$('strategyFileName').textContent='Nenhum arquivo selecionado.';updateLibraryLock();$('strategyDialog').showModal()}
+$('openStrategyUpload')?.addEventListener('click',openStrategyUpload);$('closeStrategyUpload')?.addEventListener('click',()=>$('strategyDialog').close());
+$('strategySearch')?.addEventListener('input',renderStrategies);$('strategyType')?.addEventListener('change',renderStrategies);
+$('strategyUpload')?.addEventListener('change',()=>{const f=$('strategyUpload').elements.file.files[0];$('strategyFileName').textContent=f?f.name+' · '+Math.ceil(f.size/1024)+' KB':'Nenhum arquivo selecionado.';$('strategyValidation').hidden=true});
 async function sendStrategy(validate){
- const form=$('strategyUpload');if(!form.reportValidity())return;
+ const form=$('strategyUpload');if(libraryBusy||!form.reportValidity())return;
  const file=form.elements.file.files[0];if(file.size>48000){toast('O script deve ter até 48 KB.');return}
- const buttons=form.querySelectorAll('button');for(const button of buttons)button.disabled=true;
+ libraryBusy=true;updateLibraryLock();$('strategyValidation').hidden=true;
  try{
   const result=await api(validate?'strategies/validate':'strategies','POST',new FormData(form));
-  $('strategyValidation').textContent=(validate?'Arquivo válido: ':'Cadastrada: ')+result.name+' · v'+result.version+' · '+result.required_candles+' velas de histórico. Isso não comprova rentabilidade.';
-  if(!validate){form.reset();await loadStrategies();toast('Script cadastrado. Vincule a estratégia a um par em Operações.')}
- }catch(err){$('strategyValidation').textContent=err.message;toast(err.message)}finally{for(const button of buttons)button.disabled=false;await refresh()}
+  $('strategyValidation').hidden=false;$('strategyValidation').textContent=(validate?'Arquivo válido: ':'Importada: ')+result.name+' · v'+result.version+'. Validação técnica não comprova rentabilidade.';
+  if(!validate){form.reset();$('strategyDialog').close();await loadStrategies();toast('Estratégia importada. Escolha-a no cadastro da operação.')}
+ }catch(err){$('strategyValidation').hidden=false;$('strategyValidation').textContent=err.message;toast(err.message)}finally{libraryBusy=false;updateLibraryLock();await refresh()}
 }
-$('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});
-$('validateStrategy')?.addEventListener('click',()=>sendStrategy(true));
+$('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});$('validateStrategy')?.addEventListener('click',()=>sendStrategy(true));
 function aiProviderNote(){const google=$('aiProvider').value==='gemini';$('aiKeyLink').href=google?'https://aistudio.google.com/apikey':'https://platform.openai.com/api-keys';$('aiKeyLink').textContent=google?'Criar chave no Google AI Studio ↗':'Gerenciar chave da API OpenAI ↗';$('aiProviderNote').textContent=google?'Gemini oferece cota gratuita em projetos elegíveis. Para usar sem cobrança, gere a chave em um projeto sem faturamento no Google AI Studio. A cota pode acabar; o BINA pausa e não troca para um provedor pago. Dados da cota gratuita podem ser usados pelo Google para melhorar produtos.':'A API OpenAI é cobrada separadamente do ChatGPT, conforme seu plano/créditos de API. O BINA não inclui uma assinatura de IA.';}
 $('aiProvider')?.addEventListener('change',()=>{const google=$('aiProvider').value==='gemini';$('aiForm').elements.model.value=google?'gemini-3.5-flash-lite':'gpt-6.2-sol';$('aiForm').elements.api_key.value='';$('aiKeyState').textContent='Informe a chave deste provedor, ou deixe vazio se já a cadastrou anteriormente.';aiProviderNote()});
 async function loadAI(){const c=await api('ai');for(const f of $('aiForm').elements){if(!f.name||f.name==='api_key')continue;if(f.type==='checkbox')f.checked=!!c[f.name];else f.value=c[f.name]??''}$('aiKeyState').textContent=c.key_configured?'Chave salva e oculta.':'Nenhuma chave cadastrada.';$('aiStatus').textContent=c.last_error||c.calls_today+' / '+c.max_calls_day+' chamadas realizadas hoje. Nenhuma consulta é enviada ao abrir esta página.';aiProviderNote();}
-$('aiForm')?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('aiError',e.target);const data={};for(const f of e.target.elements)if(f.name)data[f.name]=f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value;try{await api('ai','PUT',data);e.target.elements.api_key.value='';await loadAI();toast('Configuração da IA salva. Escolha a estratégia no par em Operações.')}catch(err){showFormError('aiError',err,e.target)}});
+function aiDraft(){const data={};for(const f of $('aiForm').elements)if(f.name)data[f.name]=f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value;return data}
+function aiControls(busy){aiBusy=busy;for(const b of $('aiForm').querySelectorAll('button'))b.disabled=busy}
+function showAITest(title,message,details='',failed=false){$('aiTestResult').hidden=false;$('aiTestResult').classList.toggle('failed',failed);$('aiTestTitle').textContent=title;$('aiTestMessage').textContent=message;$('aiTestDetails').textContent=details}
+$('aiForm')?.addEventListener('input',()=>{aiFormRevision++;if(!aiBusy&&!$('aiTestResult').hidden)showAITest('Configuração alterada','Teste novamente para verificar os campos atuais.')});
+$('aiForm')?.addEventListener('change',()=>{aiFormRevision++});
+$('aiForm')?.addEventListener('submit',async e=>{e.preventDefault();if(aiBusy)return;clearFormError('aiError',e.target);aiControls(true);try{await api('ai','PUT',aiDraft());e.target.elements.api_key.value='';await loadAI();toast('Configuração da IA salva. Escolha a estratégia no par em Operações.')}catch(err){showFormError('aiError',err,e.target)}finally{aiControls(false)}});
+$('testAI')?.addEventListener('click',async()=>{
+ const form=$('aiForm');if(aiBusy||!form.reportValidity())return;const revision=aiFormRevision;clearFormError('aiError',form);aiControls(true);$('testAI').textContent='Testando…';showAITest('Verificando a IA','Enviando uma consulta com velas de exemplo. Aguarde…');
+ try{const r=await api('ai/test','POST',aiDraft());if(revision===aiFormRevision)showAITest('IA funcionando',r.message,(r.provider==='gemini'?'Gemini':'OpenAI')+' · '+r.model+' · '+r.latency_ms+' ms. '+r.note);else showAITest('Teste concluído para a configuração anterior','Os campos mudaram durante o teste. Teste novamente antes de usar a configuração atual.');$('aiStatus').textContent=r.calls_today+' / '+r.max_calls_day+' chamadas hoje. O teste conta na cota.';}
+ catch(err){showAITest('Não foi possível validar a IA',err.message,'Nenhuma entrada foi enviada. Confira os campos e tente novamente.',true)}
+ finally{aiControls(false);$('testAI').textContent='Testar IA'}
+});

@@ -1,4 +1,5 @@
 """Optional bounded AI directions; provider never receives credentials or trading controls."""
+import asyncio
 import hashlib
 import json
 import time
@@ -33,7 +34,7 @@ def ai_metadata(journal):
 
 class AIAdvisor:
     def __init__(self,journal,vault):
-        self.journal,self.vault=journal,vault;self.last_reason='';self.last_error=''
+        self.journal,self.vault=journal,vault;self.last_reason='';self.last_error='';self.probe_lock=asyncio.Lock();self.blocked_signature=None
         journal.db.execute('CREATE TABLE IF NOT EXISTS ai_calls(id INTEGER PRIMARY KEY,created REAL NOT NULL,symbol TEXT NOT NULL,candle INTEGER NOT NULL,model TEXT NOT NULL,status TEXT NOT NULL)')
         journal.db.execute('CREATE TABLE IF NOT EXISTS ai_versions(sha256 TEXT PRIMARY KEY,source TEXT NOT NULL,created REAL NOT NULL)')
         journal.db.commit()
@@ -46,71 +47,134 @@ class AIAdvisor:
         if not stored:c.update(provider='gemini',model='gemini-3.5-flash-lite')
         c.update({k:v for k,v in stored.items() if k not in ('key_encrypted','keys_encrypted')})
         return {**c,'key_configured':bool(stored.get('key_encrypted')),'calls_today':self.used(),'last_error':self.last_error}
-    def save(self,data):
+    def resolve_config(self,data):
         previous=self.config();c=data.model_dump(exclude={'api_key'});keys=dict(previous.get('keys_encrypted',{}))
         if previous.get('key_encrypted'):keys[previous.get('provider','openai')]=previous['key_encrypted']
         if data.api_key.strip():keys[data.provider]=self.vault.encrypt(data.api_key.strip())
         c['keys_encrypted']=keys;c['key_encrypted']=keys.get(data.provider,'')
-        if c['enabled'] and not c['key_encrypted']:raise ValueError('Cadastre uma chave do provedor selecionado para ativar a IA. Chaves de outro provedor não são reaproveitadas.')
         if data.provider=='gemini' and not data.model.startswith('gemini-'):raise ValueError('Escolha um modelo Gemini para o provedor Google.')
-        self.journal.save_integration('ai',c);self.remember_version();self.last_error=''
+        return c
+    def save(self,data):
+        c=self.resolve_config(data)
+        if c['enabled'] and not c['key_encrypted']:raise ValueError('Cadastre uma chave do provedor selecionado para ativar a IA. Chaves de outro provedor não são reaproveitadas.')
+        self.journal.save_integration('ai',c);self.remember_version();self.last_error='';self.blocked_signature=None
     def remember_version(self):
         c=self.config();meta=ai_metadata(self.journal)
         source=json.dumps(dict(provider=c.get('provider','openai'),model=c.get('model','gpt-6.2-sol'),prompt=c.get('prompt',DEFAULT_PROMPT),window=100,protocol=2),sort_keys=True)
         self.journal.db.execute('INSERT OR IGNORE INTO ai_versions(sha256,source,created) VALUES(?,?,?)',(meta['sha256'],source,time.time()));self.journal.db.commit()
+    def config_identity(self,c):
+        public=dict(provider=c.get('provider','openai'),model=c.get('model','gpt-6.2-sol'),prompt=c.get('prompt',DEFAULT_PROMPT))
+        try:public['key']=self.vault.decrypt(c['key_encrypted']) if c.get('key_encrypted') else ''
+        except ValueError:public['key']='unreadable:'+c.get('key_encrypted','')
+        return hashlib.sha256(json.dumps(public,sort_keys=True).encode()).hexdigest()
     def ready(self):
         c=self.config()
         if not c.get('enabled') or not c.get('key_encrypted'):raise ValueError('Configure e ative a IA na página Inteligência artificial antes de iniciar este par.')
+        if self.blocked_signature==self.config_identity(c):raise ValueError('IA: consultas pausadas após falha do provedor. Abra Inteligência artificial, use Testar IA e corrija a configuração antes de iniciar novamente a moeda.')
+        self.check_budget(c)
+    def check_budget(self,c):
         if self.used()>=c.get('max_calls_day',50):raise ValueError('Limite diário de chamadas de IA atingido. Nenhuma nova consulta será enviada hoje.')
+    def reserve_call(self,c,symbol,candle,status='attempted'):
+        cur=self.journal.db.execute('INSERT INTO ai_calls(created,symbol,candle,model,status) VALUES(?,?,?,?,?)',(time.time(),symbol,candle,c['model'],status))
+        self.journal.db.commit();return cur.lastrowid
+    def finish_call(self,call_id,status):
+        self.journal.db.execute('UPDATE ai_calls SET status=? WHERE id=?',(status,call_id));self.journal.db.commit()
+    @staticmethod
+    def safe_error(exc):
+        return str(exc) if isinstance(exc,ValueError) and str(exc).startswith('IA:') else 'IA: falha, tempo esgotado ou resposta inválida. Nenhuma ordem foi autorizada por esta consulta.'
     async def signal(self,rows,config):
-        self.ready();self.remember_version();c=self.config();candle=rows[-1].epoch
-        # Count and commit every attempt before calling the paid provider; no automatic retry.
-        cur=self.journal.db.execute('INSERT INTO ai_calls(created,symbol,candle,model,status) VALUES(?,?,?,?,?)',(time.time(),config.symbol,candle,c['model'],'attempted'))
-        self.journal.db.commit();call_id=cur.lastrowid
+        self.ready();self.remember_version();c=self.config()
+        call_id=self.reserve_call(c,config.symbol,rows[-1].epoch)
         snapshot={'symbol':config.symbol,'timeframe_seconds':60,'expiry_minutes':config.duration_minutes,
                   'columns':['epoch','open','high','low','close'],
                   'candles':[[x.epoch,x.open,x.high,x.low,x.close] for x in rows[-100:]]}
+        try:
+            decision=await self.request_direction(c,snapshot)
+            self.last_reason=decision['reason'][:240];self.last_error='';self.finish_call(call_id,'completed')
+            return None if decision['direction']=='NONE' else decision['direction']
+        except Exception as exc:
+            message=self.safe_error(exc)
+            if self.config_identity(c)==self.config_identity(self.config()):
+                self.last_error=message;self.blocked_signature=self.config_identity(c)
+            self.finish_call(call_id,'failed');raise ValueError(message) from None
+    async def test(self,data):
+        if self.probe_lock.locked():raise ValueError('Já existe um teste de IA em andamento. Aguarde o resultado.')
+        async with self.probe_lock:
+            c=self.resolve_config(data)
+            if not c['key_encrypted']:raise ValueError('Informe a chave do provedor escolhido para testar a IA. Você pode testar antes de habilitar a estratégia.')
+            # Draft settings cannot raise the saved daily allowance or change trading configuration.
+            self.check_budget(self.config())
+            last=self.journal.db.execute("SELECT MAX(created) FROM ai_calls WHERE symbol='BINA_DIAGNOSTIC'").fetchone()[0]
+            if last is not None and time.time()-last<30:raise ValueError('Aguarde 30 segundos entre testes de IA para preservar sua cota.')
+            call_id=self.reserve_call(c,'BINA_DIAGNOSTIC',0,'test_attempted');started=time.monotonic()
+            snapshot={'diagnostic':True,'note':'Teste técnico com dados artificiais. Não é análise de mercado nem ordem. Responda NONE e confirme o recebimento.',
+                'symbol':'BINA_DIAGNOSTIC','timeframe_seconds':60,'expiry_minutes':15,
+                'columns':['epoch','open','high','low','close'],'candles':[[i*60,1,1,1,1] for i in range(100)]}
+            try:
+                await self.request_direction(c,snapshot)
+                self.finish_call(call_id,'test_completed')
+                if self.blocked_signature==self.config_identity(c)==self.config_identity(self.config()):
+                    self.blocked_signature=None;self.last_error=''
+            except Exception as exc:
+                self.finish_call(call_id,'test_failed');raise ValueError(self.safe_error(exc)) from None
+            return {'ok':True,'provider':c['provider'],'model':c['model'],'latency_ms':max(0,round((time.monotonic()-started)*1000)),
+                    'calls_today':self.used(),'max_calls_day':self.config().get('max_calls_day',50),
+                    'message':'Conexão e resposta da IA verificadas com dados de exemplo. Nenhuma entrada foi enviada.',
+                    'note':'Este teste confirma o funcionamento técnico; não mede acertos nem rentabilidade. As configurações da análise não foram alteradas.'}
+    async def request_direction(self,c,snapshot):
         schema={'type':'object','properties':{'direction':{'type':'string','enum':['CALL','PUT','NONE']},'reason':{'type':'string'}},'required':['direction','reason'],'additionalProperties':False}
         payload={'model':c['model'],'store':False,'max_output_tokens':800,
             'input':[{'role':'developer','content':'Você avalia dados de mercado, não executa ordens. Use somente as velas fechadas fornecidas; CALL=alta, PUT=baixa, NONE=aguardar. Responda no esquema indicado. Motivo curto em português. Não invente preços, não altere valores ou limites. '+c['prompt']},
                      {'role':'user','content':json.dumps(snapshot,separators=(',',':'))}],
             'text':{'format':{'type':'json_schema','name':'bina_direction','strict':True,'schema':schema}}}
         if c['model'].startswith('gpt-6'):payload['reasoning']={'effort':'low'}
+        key=self.vault.decrypt(c['key_encrypted'])
+        gemini=c.get('provider','openai')=='gemini'
+        if gemini:
+            url='https://generativelanguage.googleapis.com/v1beta/models/'+c['model']+':generateContent'
+            headers={'x-goog-api-key':key}
+            payload={'systemInstruction':{'parts':[{'text':payload['input'][0]['content']}]},
+                'contents':[{'role':'user','parts':[{'text':json.dumps(snapshot,separators=(',',':'))}]}],
+                'generationConfig':{'maxOutputTokens':800}}
+            # Standard generateContent JSON-schema fields work across supported model generations.
+            payload['generationConfig'].update(responseMimeType='application/json',responseJsonSchema=schema)
+            if c['model']=='gemini-3.5-flash-lite':payload['generationConfig']['thinkingConfig']={'thinkingLevel':'MINIMAL'}
+        else:url='https://api.openai.com/v1/responses';headers={'Authorization':'Bearer '+key}
+        async with httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
+            r=await client.post(url,headers=headers,json=payload)
+        if r.status_code!=200 or len(r.content)>500_000:raise ValueError(self.provider_error(r,c['provider']))
+        data=r.json()
+        if gemini:
+            candidates=data.get('candidates',[])
+            if len(candidates)!=1 or candidates[0].get('finishReason')!='STOP':raise ValueError('IA: resposta incompleta. Nenhuma entrada autorizada.')
+            parts=[part['text'] for part in candidates[0].get('content',{}).get('parts',[]) if isinstance(part.get('text'),str) and not part.get('thought')]
+        else:
+            if data.get('status')!='completed':raise ValueError('IA: resposta incompleta. Nenhuma entrada autorizada.')
+            parts=[part['text'] for item in data.get('output',[]) if item.get('type')=='message' for part in item.get('content',[]) if part.get('type')=='output_text']
+        decision=json.loads(''.join(parts))
+        if (not isinstance(decision,dict) or set(decision)!={'direction','reason'} or decision['direction'] not in ('CALL','PUT','NONE')
+                or not isinstance(decision['reason'],str) or len(decision['reason'])>1000):raise ValueError('IA: resposta inválida; nenhuma entrada autorizada.')
+        return decision
+
+    @staticmethod
+    def provider_error(response,provider):
+        name='Google Gemini' if provider=='gemini' else 'OpenAI';status=response.status_code;code='';param=''
+        allowed_codes={'invalid_request_error','unsupported_parameter','invalid_json_schema','invalid_value','model_not_found','insufficient_quota','rate_limit_exceeded','billing_hard_limit_reached','INVALID_ARGUMENT','PERMISSION_DENIED','UNAUTHENTICATED','NOT_FOUND','RESOURCE_EXHAUSTED','UNAVAILABLE','INTERNAL','FAILED_PRECONDITION'}
+        allowed_params={'model','reasoning','reasoning.effort','max_output_tokens','text.format','text.format.schema','input','generationConfig.responseFormat','generationConfig.responseFormat.text.schema','generationConfig.responseJsonSchema','generationConfig.responseMimeType','generationConfig.thinkingConfig','generationConfig.thinkingConfig.thinkingLevel','generationConfig.maxOutputTokens','contents','systemInstruction'}
         try:
-            key=self.vault.decrypt(c['key_encrypted'])
-            gemini=c.get('provider','openai')=='gemini'
-            if gemini:
-                url='https://generativelanguage.googleapis.com/v1beta/models/'+c['model']+':generateContent'
-                headers={'x-goog-api-key':key}
-                payload={'systemInstruction':{'parts':[{'text':payload['input'][0]['content']}]},
-                    'contents':[{'role':'user','parts':[{'text':json.dumps(snapshot,separators=(',',':'))}]}],
-                    'generationConfig':{'maxOutputTokens':800}}
-                if c['model'].startswith(('gemini-3','gemini-4')):
-                    payload['generationConfig'].update(responseFormat={'text':{'mimeType':'APPLICATION_JSON','schema':schema}},thinkingConfig={'thinkingLevel':'MINIMAL'})
-                else:payload['generationConfig'].update(responseMimeType='application/json',responseJsonSchema=schema)
-            else:url='https://api.openai.com/v1/responses';headers={'Authorization':'Bearer '+key}
-            async with httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
-                r=await client.post(url,headers=headers,json=payload)
-            if r.status_code==401:raise ValueError('IA: chave de API recusada. Confira a chave na página Inteligência artificial.')
-            if r.status_code==403:raise ValueError('IA: projeto sem acesso, região indisponível ou chave sem permissão. Confira o projeto no provedor.')
-            if r.status_code==404:raise ValueError('IA: modelo indisponível para este projeto. Confira o nome e o acesso ao modelo nas configurações avançadas.')
-            if r.status_code==429:raise ValueError('IA: quota ou limite de uso do provedor atingido. Confira o uso da API; entradas deste motor foram pausadas.')
-            if r.status_code!=200 or len(r.content)>500_000:raise ValueError('IA: provedor recusou a consulta. Confira modelo, acesso e compatibilidade com resposta estruturada.')
-            data=r.json()
-            if gemini:
-                candidates=data.get('candidates',[])
-                if len(candidates)!=1 or candidates[0].get('finishReason')!='STOP':raise ValueError('IA: resposta incompleta. Nenhuma entrada autorizada.')
-                parts=[part['text'] for part in candidates[0].get('content',{}).get('parts',[]) if isinstance(part.get('text'),str) and not part.get('thought')]
-            else:
-                if data.get('status')!='completed':raise ValueError('IA: resposta incompleta. Nenhuma entrada autorizada.')
-                parts=[part['text'] for item in data.get('output',[]) if item.get('type')=='message' for part in item.get('content',[]) if part.get('type')=='output_text']
-            decision=json.loads(''.join(parts))
-            if (not isinstance(decision,dict) or set(decision)!={'direction','reason'} or decision['direction'] not in ('CALL','PUT','NONE')
-                    or not isinstance(decision['reason'],str) or len(decision['reason'])>1000):raise ValueError('IA: resposta inválida; nenhuma entrada autorizada.')
-            self.last_reason=decision['reason'][:240];self.last_error=''
-            self.journal.db.execute("UPDATE ai_calls SET status='completed' WHERE id=?",(call_id,));self.journal.db.commit()
-            return None if decision['direction']=='NONE' else decision['direction']
-        except Exception as exc:
-            message=str(exc) if isinstance(exc,ValueError) and str(exc).startswith('IA:') else 'IA: falha, tempo esgotado ou resposta inválida. Nenhuma ordem foi autorizada por esta consulta.'
-            self.last_error=message;self.journal.db.execute("UPDATE ai_calls SET status='failed' WHERE id=?",(call_id,));self.journal.db.commit()
-            raise ValueError(message) from None
+            error=response.json().get('error',{})
+            if isinstance(error,dict):
+                candidate=error.get('status') or error.get('code') or error.get('type')
+                if candidate in allowed_codes:code=candidate
+                if error.get('param') in allowed_params:param=error['param']
+        except Exception:pass
+        context=f'HTTP {status}'+(' · '+code if code else '')+(' · campo '+param if param else '')
+        if status==401:help_text='A chave de API foi recusada. Confira a chave e o provedor escolhido.'
+        elif status==403:help_text='Confira permissões da chave, acesso do projeto e disponibilidade regional no provedor.'
+        elif status==404:help_text='Modelo indisponível para este projeto. Confira o nome do modelo e seu acesso nas configurações avançadas.'
+        elif status==402 or code in ('insufficient_quota','billing_hard_limit_reached'):help_text='Confira créditos, cota e faturamento da API de IA. Isso não é o saldo da conta Deriv.'
+        elif status==429:help_text='Cota ou limite de uso da IA atingido. Aguarde ou confira os limites no provedor.'
+        elif status==400:help_text='O provedor não aceitou os parâmetros da consulta. Confira o modelo e a compatibilidade com resposta estruturada nas configurações avançadas.'
+        elif status>=500:help_text='O serviço de IA está indisponível ou com falha temporária. Aguarde e use Testar IA antes de reiniciar a moeda.'
+        else:help_text='Confira o modelo, o acesso e a compatibilidade com resposta estruturada. Use Testar IA para verificar a configuração.'
+        return f'IA: {name} recusou a consulta ({context}). '+help_text

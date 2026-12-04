@@ -1,4 +1,4 @@
-# Validação BINA 3.5.0
+# Validação BINA 3.5.1
 
 Data: 04/12/2026.
 
@@ -15,3 +15,11 @@ Gemini simulado verifica endpoint/cabeçalho próprios, chave segregada de OpenA
 `tests/check_ui.cjs` usa Playwright com navegador real e APIs interceptadas, sem internet da corretora. Cobre as combinações de página/perfil em desktop e celular, cadastro em janela, conta por moeda, rascunho limpo, erro com preservação dos campos, início/parada, menus, OAuth, Telegram e edição do prompt. O CI passou em 23 combinações de página/perfil, verificando as larguras desktop e celular, e nos builds/execução dos dois containers. Capturas do dashboard e das operações geradas pelo navegador do CI, com dados simulados, também foram inspecionadas. O download local do Chromium foi bloqueado pelo executor; a verificação visual ocorreu pelas capturas do CI.
 
 Nenhuma ordem ou mensagem real foi enviada. Não houve acesso à VPS, login OAuth real do usuário ou confirmação de ativação de sua conta real. Conta/produto, região, limites, latência e execução autenticada devem ser conferidos em demo na instalação final. A versão inicia parada e preserva .env, data/app.key, banco, usuários, scripts, histórico e ciclos. A porta 18080 e o bloco curto do Apache permanecem.
+
+## Revisão 3.5.1
+
+A suíte foi ampliada para 200 testes, incluindo diagnóstico da IA com OpenAI e Gemini simulados, rascunho sem persistência, IA desabilitada, separação de chaves, cota salva, contagem de falhas, cooldown persistente, lock, respostas inválidas, sanitização de HTTP/código/campo e permissões/CSRF. O teste de falha de IA confirma que apenas os pares de IA pausam, a estratégia comum pode entrar pelas guardas normais, e não ocorre retry pago. Um diagnóstico bem-sucedido não reinicia os pares.
+
+O navegador com APIs interceptadas verifica cartões/busca/filtros da biblioteca, importação em janela, validação durante análise em outra conta, proteção contra importação enquanto ocupada, limpeza do arquivo após salvar e teste manual de IA com sucesso/falha sem salvar o rascunho. As 23 combinações de página/perfil continuam sendo exercitadas em desktop/celular. A tela Multicontas foi preservada. Os nomes novos dos limites mantêm as mesmas regras e valores financeiros.
+
+O erro antigo informado pelo usuário não continha HTTP/código/campo, portanto não permite confirmar a causa exata retrospectivamente. A revisão amplia o diagnóstico e usa o formato padrão documentado do Gemini, mas não declara validação da chave/modelo particular do usuário. Não houve chamada real ao provedor nem operações autenticadas.

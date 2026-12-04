@@ -51,6 +51,11 @@ class AIAndContractTests(unittest.IsolatedAsyncioTestCase):
         with self.network({'error':{'message':'secret fake-ai-key'}},401):
             with self.assertRaisesRegex(ValueError,'chave de API'):await self.ai.signal(candles(),Settings())
         self.assertNotIn('fake-ai-key',self.ai.last_error)
+        with self.network(response('NONE')) as network:
+            with self.assertRaisesRegex(ValueError,'consultas pausadas'):await self.ai.signal(candles(),Settings())
+            network.assert_not_called()
+        # Explicitly saving corrected settings permits a new attempt; there is no paid automatic retry.
+        self.ai.save(AIInput(enabled=True,max_calls_day=2))
         with self.network(response('NONE')):await self.ai.signal(candles(),Settings())
         with self.assertRaisesRegex(ValueError,'Limite diário'):await self.ai.signal(candles(),Settings())
     async def test_disabled_ai_is_not_silently_selected_or_contacted(self):

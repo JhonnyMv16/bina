@@ -134,7 +134,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
             sent.append(r);return httpx.Response(200,json={'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':json.dumps({'direction':'NONE','reason':'Aguardar'})}]}}]})
         with patch('app.ai_strategy.httpx.AsyncClient',side_effect=lambda **kw:real(transport=httpx.MockTransport(handler),**kw)):
             self.assertIsNone(await self.ai.signal(candles(),Settings()))
-        self.assertEqual(sent[0].url.host,'generativelanguage.googleapis.com');self.assertEqual(sent[0].headers['x-goog-api-key'],'google-test');self.assertNotIn('openai-test',str(sent[0].headers));self.assertNotIn('key=',str(sent[0].url));self.assertEqual(json.loads(sent[0].content)['generationConfig']['responseFormat']['text']['mimeType'],'APPLICATION_JSON')
+        self.assertEqual(sent[0].url.host,'generativelanguage.googleapis.com');self.assertEqual(sent[0].headers['x-goog-api-key'],'google-test');self.assertNotIn('openai-test',str(sent[0].headers));self.assertNotIn('key=',str(sent[0].url));self.assertEqual(json.loads(sent[0].content)['generationConfig']['responseMimeType'],'application/json');self.assertIn('responseJsonSchema',json.loads(sent[0].content)['generationConfig']);self.assertNotIn('responseFormat',json.loads(sent[0].content)['generationConfig'])
         self.assertNotIn('encrypted',json.dumps(self.ai.public()));self.assertNotIn('google-test',json.dumps(self.ai.public()))
     async def test_edit_prompt_in_flight_discards_old_answer_before_proposal(self):
         self.ai.save(AIInput(enabled=True,api_key='fake-ai-key'));b=MultiBroker();e=Engine(self.j,b,ai=self.ai);e.operations.save(OperationPlan(assets=[{'symbol':PAIRS[0],'strategy_id':AI_ID}]))

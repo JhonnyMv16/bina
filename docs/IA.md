@@ -31,3 +31,13 @@ Referências oficiais consultadas em 04/12/2026:
 - https://ai.google.dev/api/generate-content
 - https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform
 - https://developers.openai.com/api/docs/guides/structured-outputs
+
+## Testar IA e tratar falhas (3.5.1)
+
+`POST /api/ai/test` é administrativo, exige o cabeçalho de proteção e recebe os mesmos campos do formulário. O teste usa 100 velas artificiais identificadas como diagnóstico, sem conta ou dados reais. Usa chave do rascunho ou a chave salva daquele provedor; não salva credenciais/configuração, não habilita estratégias, não passa pelo broker e não cria ordens. Pode testar com a IA desabilitada.
+
+Sinal e teste compartilham `request_direction`, com esquema validado. O teste reserva uma tentativa em `ai_calls` antes da rede, respeita a cota diária SALVA (um rascunho não pode ampliá-la), tem lock e intervalo persistente de 30 segundos. Falhas também contam, sem retries automáticos. Estado da análise não é substituído pelo resultado do teste. Sucesso é funcionamento técnico, não lucro ou acertos.
+
+Erros HTTP informam provedor, status e somente códigos/parâmetros conhecidos de uma lista permitida; nunca refletem mensagem bruta. Gemini usa os campos padrão responseMimeType/responseJsonSchema do generateContent. Opções de raciocínio específicas só são enviadas ao modelo inicial conhecido.
+
+Uma recusa/falha de IA pausa apenas os ativos com IA; regras comuns continuam sob suas guardas. Um bloqueio em memória compartilhado impede novas chamadas da mesma configuração após falha. Ele é associado a provedor/modelo/prompt/credencial, sem expor esse identificador. Salvar configuração limpa o bloqueio; teste bem-sucedido só o libera se correspondesse à configuração em uso. Nenhuma dessas ações retoma análises automaticamente. Parar/iniciar não altera ciclos financeiros.

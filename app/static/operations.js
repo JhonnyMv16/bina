@@ -31,7 +31,7 @@ function openAssetEditor(asset=null,account=null){
 }
 function updateDraftNote(){
  if(!$('assetsEditor'))return;const c=draftAccount();operationDraftMode=c?.mode;operationDraftAccount=c?.account||'';
- if($('assetBudgetHint'))$('assetBudgetHint').textContent=c?'Capacidade total em aberto: '+money(c.config.max_open_stake)+' '+(c.currency||'')+' e '+c.config.max_open_trades+' contratos. Entrada e perda máxima são individuais. A meta não aumenta a capacidade.':'Escolha uma conta para consultar sua capacidade.';
+ if($('assetBudgetHint'))$('assetBudgetHint').textContent=c?'Limite total aguardando resultado: '+money(c.config.max_open_stake)+' '+(c.currency||'')+' e '+c.config.max_open_trades+' entradas. Entrada e perda máxima são individuais. A meta não aumenta a capacidade.':'Escolha uma conta para consultar sua capacidade.';
  updateOperationControls();
 }
 function updateOperationControls(){

@@ -271,8 +271,17 @@ class Engine:
             elif getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
             else:direction=custom.signal(rows,config) if custom else signal(rows,config)
         except ValueError as exc:
-            state['reason']=str(exc) if getattr(custom,'kind','json')=='ai' else 'Falha ou limite de execução da estratégia. Confira o script e o serviço de estratégias.'
-            self.halt(state['reason']);return
+            if getattr(custom,'kind','json')=='ai':
+                reason=str(exc)
+                await self.stop_pair(asset.symbol)
+                state['reason']=reason+' A análise por IA desta moeda foi pausada; as outras estratégias continuam.'
+                if not self.running:self.reason=state['reason']
+                self.journal.log(asset.symbol+': '+state['reason'])
+                self.notify('errors',asset.symbol+': '+state['reason'],key='ai-error:'+self.broker.account+':'+asset.symbol)
+            else:
+                state['reason']='Falha ou limite de execução da estratégia. Confira o script e o serviço de estratégias.'
+                self.halt(state['reason'])
+            return
         state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
         if not direction:state['reason']='IA: '+self.ai.last_reason if getattr(custom,'kind','json')=='ai' else 'Sem sinal da estratégia deste par.';return
         if not self.is_active(asset.symbol):return

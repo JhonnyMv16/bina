@@ -242,3 +242,13 @@ A página Inteligência artificial oferece Gemini e OpenAI. **Gemini 3.5 Flash-L
 Pode salvar o prompt durante análises. A próxima consulta usa a nova orientação; se ela mudar enquanto a consulta anterior está em andamento, a resposta antiga é descartada. Salvar não consulta a API nem inicia entradas. A IA permanece experimental, sem rentabilidade comprovada. Veja [docs/IA.md](docs/IA.md).
 
 O adaptador executável continua sendo Deriv. Não foi adicionada outra operadora sem verificar API oficial, compatibilidade de contratos e atendimento ao Brasil. Existe [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com); disponibilidade técnica não equivale a autorização regulatória.
+
+## Biblioteca e diagnóstico da IA (3.5.1)
+
+A biblioteca usa cartões com busca e filtro por formato. **Importar estratégia** abre uma janela; modelos e guias ficam recolhidos. Versões em uso continuam protegidas contra exclusão, e a escolha por moeda continua em Operações.
+
+Em Inteligência artificial, **Testar IA** verifica os campos preenchidos com velas artificiais, mesmo antes de habilitar a estratégia. Não salva o rascunho, não inicia entradas e não mede rentabilidade. A chamada entra na cota diária salva e pode ter cobrança no provedor. Testes têm intervalo de 30 segundos e proteção contra envio duplicado. O resultado mostra conexão, resposta validada ou erro com HTTP/código/campo permitido, sem exibir tokens nem o corpo bruto do provedor.
+
+Uma falha do provedor pausa somente moedas que usam IA; outras estratégias continuam. Novas consultas dessa configuração ficam bloqueadas para evitar chamadas repetidas. Corrija os campos e teste; um teste bem-sucedido da configuração salva permite iniciar manualmente a moeda novamente. Testar outro rascunho não libera a configuração antiga. Salvar uma configuração corrigida também permite uma nova tentativa; não inicia entradas automaticamente.
+
+Os controles antes chamados contratos simultâneos/abertos agora dizem **entradas aguardando resultado**. Exemplo: três entradas de US$ 2 ocupam três posições e US$ 6 do limite total até terminarem. A proteção é independente da quantidade de moedas analisadas e da meta/perda individual.
