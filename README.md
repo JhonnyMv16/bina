@@ -1,4 +1,4 @@
-# BINA — centro de operações Deriv
+# BINA — centro multicontas
 
 Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no banco e alertas Telegram. Projeto privado preparado para instalação no aaPanel.
 
@@ -6,16 +6,16 @@ Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no b
 
 ## Recursos
 
-Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Operações, Capacidade da conta, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Contas Deriv, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
+Cada área possui página e URL próprias: Dashboard, Mercado e calendário, Operações, Capacidade da conta, Biblioteca de estratégias, Histórico, Análise por horário, Avaliação histórica, Diário, Multicontas, Telegram, Usuários e Minha senha. O menu abre cada página diretamente.
 
 - Login próprio, usuários no SQLite, senhas com scrypt e salt individual, sessões de 12 horas em cookie HttpOnly/SameSite e bloqueio por tentativas de acesso.
 - Páginas **Usuários** e **Minha senha**: criar acessos, definir perfil, desativar/reativar contas, redefinir senhas e trocar a própria senha.
 - Dashboard dedicado ao desempenho, com saldo disponível, total apostado, ganhos, perdas, empates/devoluções, retorno recebido, resultado líquido, ROI e queda máxima.
 - Períodos de 7, 30, 90 e 365 dias, curva de resultado, mapa por hora e ranking descritivo de horários.
-- Separação por conta, tipo demo/real e moeda; parâmetros de estratégia independentes para demo e real.
+- Separação por conta, tipo demo/real e moeda; planos e capacidade independentes por conta. Várias contas Deriv podem analisar em paralelo.
 - Conexão Deriv pelo painel com PAT ou OAuth 2.0/PKCE, busca de contas, tokens criptografados, aviso de expiração e confirmação explícita antes de iniciar em real.
 - Biblioteca de scripts JSON: validação, cadastro de versões, download e associação por par em Operações.
-- Até cinco pares, com início/parada individual, formulário limpo após salvar, estratégia, valor fixo e vencimento próprios; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
+- Até 100 ativos por conta, cadastro em janela, conta explícita por operação, início/parada individual e estratégia própria; até cinco contratos simultâneos, um por par, pagamento mínimo, intervalos entre entradas e horários permitidos.
 - Meta de lucro, perda máxima líquida, número de entradas e perdas seguidas individuais por ciclo de cada par.
 - Diário persistente de ordens e bloqueio de reenvio quando uma compra fica sem confirmação.
 - Reconexão automática com retomada controlada dos pares anteriormente autorizados, configurável no painel. Monitoramento de saldo/conexão também com o motor parado.
@@ -86,21 +86,21 @@ Antes de atualizar um robô em uso, pare as entradas em Operações e aguarde a 
 
 O assistente gera uma senha aleatória inicial. `ADMIN_USER` e `ADMIN_PASSWORD` em `.env` servem **somente para criar o primeiro usuário**, quando o banco está vazio. Depois altere a senha em **Minha senha**, ou use a recuperação local. Não existe senha fixa distribuída no código.
 
-O instalador não pede dados da Deriv. App ID, ID da conta e token PAT são cadastrados e alterados em **Dashboard → Contas Deriv**, separadamente para demo e real. O robô e as ferramentas utilizam as credenciais do banco; essas informações não devem ser configuradas no `.env`.
+O instalador não pede dados da Deriv. Aplicativo OAuth e contas são configurados em **Multicontas**. PAT é uma alternativa avançada; várias autorizações são armazenadas separadamente. O robô e as ferramentas utilizam as credenciais do banco; essas informações não devem ser configuradas no `.env`.
 
 `COOKIE_SECURE=true` é o padrão: o login deve ser acessado por HTTPS. Para desenvolvimento local isolado, pode usar `COOKIE_SECURE=false`; não use essa opção em um site público.
 
 ## Primeira configuração
 
 1. Entre no painel com o usuário inicial gerado pelo `configure.py`.
-2. Em **Contas Deriv**, escolha **Token PAT** ou **OAuth 2.0**, busque/autorize e vincule a conta demo. Veja [conexão com a Deriv](docs/CONEXAO_DERIV.md). A permissão necessária é `trade`, sem pagamentos/saques.
+2. Em **Multicontas**, use **Conectar conta → OAuth 2.0**, autorize e vincule a conta demo. PAT é uma alternativa avançada. Veja [conexão com a Deriv](docs/CONEXAO_DERIV.md). A permissão necessária é `trade`, sem pagamentos/saques.
 3. Abra **Operações**, cadastre os pares e suas estratégias e confira os limites individuais de cada par e a **Capacidade da conta**. Inicie individualmente a moeda desejada; a conexão é automática. Confira saldo, moeda e limites em demo.
 4. Em **Alertas Telegram**, cadastre seu bot e destino, salve e envie um teste.
 5. Acompanhe o histórico em demo. O botão de parada impede novas compras; contratos já comprados continuam até a liquidação.
 
-A conta real é configurada separadamente. O endereço retornado pela Deriv deve corresponder exatamente ao modo selecionado. Trocar conta exige motor parado e ausência de ordens pendentes. Selecionar ou conectar uma conta real não inicia compras; iniciar o motor real exige confirmação explícita no painel.
+A conta real é configurada separadamente. O endereço retornado pela Deriv deve corresponder exatamente ao modo selecionado. Renovar credenciais exige parar as análises da conta afetada. Mudar aplicativo/método exige conferir seus contratos. Conectar uma conta real não inicia compras; cada início real exige confirmação explícita.
 
-As configurações já salvas no banco são preservadas ao atualizar. Em uma instalação antiga que tenha dados da Deriv apenas no `.env`, copie-os para **Contas Deriv** pelo painel. O atualizador não apaga nem reescreve seu `.env`; os campos antigos da Deriv deixam de ser utilizados.
+As configurações já salvas no banco são preservadas ao atualizar. Em uma instalação antiga que tenha dados da Deriv apenas no `.env`, copie-os para **Multicontas** pelo painel. O atualizador não apaga nem reescreve seu `.env`; os campos antigos da Deriv deixam de ser utilizados.
 
 A disponibilidade de produtos, ativos, moeda, valores e vencimentos depende da conta e região. A API pode recusar operações que não sejam permitidas. Consulte os [termos da Deriv](https://deriv.com/terms-and-conditions) e o [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com).
 
@@ -133,19 +133,23 @@ Senhas exigem pelo menos 16 caracteres. Alterar senha, redefinir acesso ou mudar
 
 O ranking por hora é retrospectivo e não prevê a próxima entrada. Se não houver amostra mínima positiva, nenhum horário é anunciado como melhor. Os limites do dia usam o fuso `America/Bahia`. Operações de fora deste robô não entram nessas estatísticas; use contas dedicadas. Saldos antigos continuam identificados pelo horário da última consulta quando a conexão cai.
 
-## Operações por moeda: até cinco pares
+## Operações e multicontas
 
-A página tem **um formulário de cadastro** e, abaixo, uma lista de moedas salvas. As moedas são carregadas automaticamente da Deriv em uma seleção: você escolhe EUR/USD, GBP/USD etc., sem escrever códigos. Escolha explicitamente uma estratégia e configure entrada, vencimento, meta, perda máxima e os demais limites. Ao salvar, o formulário limpa e a moeda aparece na lista, parada.
+Use **Nova operação** para abrir o cadastro. Escolha a conta (Deriv demo ou real), o ativo do catálogo, uma estratégia, entrada, vencimento, meta e perda máxima. Ajustes adicionais ficam recolhidos. Salvar fecha o cadastro e limpa o rascunho; nenhuma análise começa automaticamente.
 
-Cada moeda possui **Iniciar análise e entradas**, **Parar este par** e, para administradores, **Editar/Remover**. Ao iniciar uma moeda, o BINA conecta a conta selecionada se necessário e analisa apenas aquele par. Em real exige confirmação explícita. Não há mais botões globais de análise/parada nessa página. As APIs antigas continuam para compatibilidade, mas a interface usa controles individuais.
+A lista reúne todas as contas. Cada linha tem um único botão **Iniciar/Pausar** e o menu **•••** com Editar, Remover e Novo ciclo quando necessário. O motivo da análise abre detalhes ao clicar. Adicionar uma moeda não exige parar as outras. Para editar/remover, pause somente o alvo e aguarde seu contrato liquidar. Em conta real, cada início exige confirmação explícita.
 
-Você pode cadastrar outra moeda enquanto as anteriores analisam. Pode editar um par parado mesmo com outros ativos, desde que ele não tenha contrato pendente. **Parar e editar** interrompe só o par escolhido. Contratos já comprados continuam sendo acompanhados. Uma compra sem confirmação bloqueia alterações/inícios na instalação até conferência. Limite: cinco moedas cadastradas, um contrato por moeda e até cinco no total, sujeito à capacidade da conta.
+**100 ativos cadastrados por conta** é um limite de configuração, não uma garantia de 100 sinais executáveis a cada minuto. A capacidade real depende da VPS, API, scripts e latência. Histórico é buscado uma vez por ativo/minuto; a ordem de análise gira entre ciclos, atrasos são descartados, e um limitador preventivo de chamadas pausa entradas antes de exceder o orçamento local. A IA pode consumir grande parte da janela de entrada. Os limites financeiros continuam de 1 a 5 contratos por conta, um por ativo, respeitando o total em aberto configurado.
+
+**Multicontas** mostra contas vinculadas e o botão Verificar, que consulta conexão/saldo sem comprar. OAuth é a opção principal; aplicativo e PAT ficam recolhidos no cadastro. Vincular outra conta não altera a conta de uma operação existente nem inicia análises. Cada conta tem motor, plano, capacidade e ciclos próprios. Demo e real podem funcionar em paralelo; uma compra incerta bloqueia novas compras em toda instalação. Não há seletor global demo/real. O filtro de conta nas páginas de desempenho apenas escolhe os dados exibidos.
+
+**Sinais recusados pela Deriv** aparece em Operações, com conta, ativo, horário, etapa (proposta ou compra), código e orientação sanitizados. Recusas não são perdas financeiras; falhas de rede com resposta de compra desconhecida continuam incertas, sem reenvio.
 
 Parar/iniciar análise não zera resultado, número de entradas, perdas seguidas nem orçamento. Esses valores pertencem ao **ciclo persistente de cada par**, separado por conta/modo/moeda. Meta ou perda atingida encerra novas entradas somente daquele par. Edição, reinício, meia-noite, remoção/reinclusão e troca de conta não liberam um ciclo encerrado. Se necessário, um administrador confirma **Novo ciclo** na moeda: preserva o histórico, redefine seus contadores e exige iniciar aquela moeda novamente pela interface.
 
-A próxima entrada exige `resultado líquido do ciclo − valor aberto do par − próxima entrada ≥ −perda máxima`. Se a margem restante for menor que a entrada fixa, o ciclo pode parar antes do valor exato, com motivo **Margem de perda insuficiente**. A meta pode ser ultrapassada pela última liquidação. **Capacidade da conta** controla somente quantidade e soma de entradas em aberto; não substitui metas/perdas individuais. Compras são sequenciais em um único motor, sem envio atômico simultâneo.
+A próxima entrada exige `resultado líquido do ciclo − valor aberto do par − próxima entrada ≥ −perda máxima`. Se a margem restante for menor que a entrada fixa, o ciclo pode parar antes do valor exato, com motivo **Margem de perda insuficiente**. A meta pode ser ultrapassada pela última liquidação. **Capacidade da conta** controla somente quantidade e soma de entradas em aberto; não substitui metas/perdas individuais. Compras são sequenciais dentro do motor de cada conta, sem envio atômico simultâneo.
 
-Na troca de conta, o painel informa se a conta real ainda não foi vinculada. Se houver análises ativas e nenhum contrato pendente, pede confirmação para pará-las antes de trocar. Contratos abertos/incertos bloqueiam a troca. O BINA não ativa uma conta na Deriv: o provedor precisa retornar uma conta real de opções no OAuth e autorizar esse produto. Selecionar conta não inicia compras.
+A conta é escolhida no cadastro de cada operação. Para usar outra conta, cadastre a operação nela; isso preserva o ciclo financeiro anterior. O BINA não ativa uma conta na Deriv: o provedor precisa retornar uma conta real de opções no OAuth e autorizar esse produto. Selecionar conta não inicia compras.
 
 Na atualização, dados, planos, limites, histórico, usuários e chave são preservados. O motor reinicia parado. A lista de moedas em análise é temporária: reiniciar a aplicação não retoma nada. Falhas transitórias de conexão podem retomar os pares anteriormente autorizados, conforme a preferência de reconexão e os controles abaixo.
 
@@ -204,6 +208,9 @@ A fonte personalizada precisa fornecer epochs UTC atuais e atualização com at�
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s tests -v
+npm install --no-save --package-lock=false playwright@1.62.1
+npx playwright install chromium
+node tests/check_ui.cjs
 node --check app/static/app.js
 node --check app/static/login.js
 node --check app/static/operations.js
@@ -214,7 +221,7 @@ Há testes de autenticação, separação demo/real, estatísticas, fila Telegra
 
 ## Reconexão, validação e Telegram (3.4)
 
-Em Operações, **Retomar análises e entradas autorizadas após falha temporária de conexão** vem ativado conforme solicitado, e pode ser desligado. Uma falha de relógio/rede suspende entradas e guarda somente os pares antes ativos. Ao reconectar, o BINA consulta contratos e confere conta, tipo, moeda, configuração, orçamento e limites antes de retomar. Não reinicia ciclo, não liga pares novos e não reenvia compra perdida. Parada manual, compra incerta, configuração alterada ou meta/perda atingida impedem retomada. Reiniciar a VPS/aplicação exige início manual.
+Em Operações → **Preferências de reconexão**, **Retomar análises e entradas autorizadas após falha temporária de conexão** vem ativado conforme solicitado, e pode ser desligado. Uma falha de relógio/rede suspende entradas e guarda somente os pares antes ativos. Ao reconectar, o BINA consulta contratos e confere conta, tipo, moeda, configuração, orçamento e limites antes de retomar. Não reinicia ciclo, não liga pares novos e não reenvia compra perdida. Parada manual, compra incerta, configuração alterada ou meta/perda atingida impedem retomada. Reiniciar a VPS/aplicação exige início manual.
 
 O salvamento informa campo, valores conflitantes e onde corrigir, com aviso persistente no formulário. Entrada precisa caber tanto na perda máxima individual quanto na capacidade compartilhada em aberto. A meta de lucro é independente; aumentá-la não aumenta esses limites. Exemplo de validação: entrada 10,00 com capacidade 5,00 não é aceita até o usuário reduzir a entrada ou revisar Capacidade da conta; o sistema não muda riscos sozinho. Cadastro e edição usam as mesmas regras.
 
@@ -224,6 +231,14 @@ No Telegram, **Verificar configuração sem enviar** salva o formulário e consu
 
 ## Inteligência artificial opcional
 
-A página **Inteligência artificial** configura chave de API OpenAI, modelo, orientação e máximo de chamadas por dia. IA fica desativada até configurar e habilitar. Depois escolha **Análise por IA** como estratégia da moeda em Operações e valide em demo. A IA recebe 100 velas OHLC fechadas e sugere alta, baixa ou aguardar; o BINA controla valores e compras. Não precisa de capturas de tela.
+A página **Inteligência artificial** configura provedor Gemini ou OpenAI, chave, modelo, orientação e máximo de chamadas por dia. IA fica desativada até configurar e habilitar. Depois escolha **Análise por IA** como estratégia da moeda em Operações e valide em demo. A IA recebe 100 velas OHLC fechadas e sugere alta, baixa ou aguardar; o BINA controla valores e compras. Não precisa de capturas de tela.
 
 O uso da API pode gerar cobrança; o limite de chamadas inclui tentativas e não é um teto exato em dinheiro. Timeout, quota, recusa, resposta inválida/incompleta ou entrada atrasada impedem a compra. IA não comprova lucro. Não há backtest CSV offline de IA nesta entrega nem chamadas pagas ao abrir/salvar o painel. Veja [docs/IA.md](docs/IA.md).
+
+## IA: opção gratuita e opção paga (3.5)
+
+A página Inteligência artificial oferece Gemini e OpenAI. **Gemini 2.5 Flash-Lite tem cota gratuita em projetos elegíveis**: use uma chave de projeto sem faturamento no [Google AI Studio](https://aistudio.google.com/apikey) para evitar cobrança. A cota não é ilimitada, pode mudar, e os dados do nível gratuito podem ser usados pelo Google para melhorar produtos. OpenAI usa API com faturamento/créditos separados do ChatGPT. O BINA não inclui saldo de API nem muda para um provedor pago automaticamente. Chaves são separadas por provedor e ficam criptografadas.
+
+Pode salvar o prompt durante análises. A próxima consulta usa a nova orientação; se ela mudar enquanto a consulta anterior está em andamento, a resposta antiga é descartada. Salvar não consulta a API nem inicia entradas. A IA permanece experimental, sem rentabilidade comprovada. Veja [docs/IA.md](docs/IA.md).
+
+O adaptador executável continua sendo Deriv. Não foi adicionada outra operadora sem verificar API oficial, compatibilidade de contratos e atendimento ao Brasil. Existe [alerta da CVM sobre Deriv/Binary.com](https://www.gov.br/cvm/pt-br/assuntos/noticias/2023/cvm-alerta-para-atuacao-irregular-de-deriv-com-e-binary.com); disponibilidade técnica não equivale a autorização regulatória.

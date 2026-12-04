@@ -40,7 +40,7 @@ def field_errors(errors,telegram=False):
         elif kind=='extra_forbidden':msg='Há um campo não reconhecido no formulário. Recarregue a página e tente novamente.';field=''
         elif kind=='missing':msg=f'{label}: preencha este campo antes de salvar.'
         elif field=='allowed_hours':msg='Horas permitidas: informe de 1 a 24 horários inteiros entre 0 e 23.'
-        elif field=='assets':msg='São permitidos no máximo cinco pares diferentes.'
+        elif field=='assets':msg='São permitidos no máximo 100 pares diferentes por conta.'
         else:msg=f'{label}: confira o valor e os limites exibidos no campo.'
         result.append({'field':field,'message':msg})
     return result

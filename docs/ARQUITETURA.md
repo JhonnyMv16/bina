@@ -1,13 +1,13 @@
-# BINA 3.4 — contexto para desenvolvedores e IAs
+# BINA 3.5 — contexto para desenvolvedores e IAs
 
 ## Escopo e páginas
 
-Uma instalação, um motor de negociação, uma conta Deriv selecionada, até cinco pares distintos. Cada par possui estratégia explícita, entrada fixa, vencimento, habilitação e, na integrada, períodos EMA. Não há estratégia padrão por modo. Demo e real têm planos e limites separados; credenciais continuam no dashboard/banco. Todos os usuários compartilham a instalação, sem isolamento por cliente.
+Uma instalação, um worker ASGI e motores independentes por conta Deriv, com até 100 ativos cadastrados por conta. A conta de execução é escolhida por operação. Cada par possui estratégia explícita, entrada fixa, vencimento, habilitação e, na integrada, períodos EMA. Não há estratégia padrão por modo. Demo e real têm planos e limites separados; credenciais continuam no dashboard/banco. Todos os usuários compartilham a instalação, sem isolamento por cliente.
 
 | Página | Conteúdo |
 |---|---|
 | `/` | Somente desempenho: saldo, métricas, evolução e resultado por par |
-| `/operations` | Conectar/iniciar/parar, editar até cinco pares, acompanhar análise e contratos |
+| `/operations` | Conectar/iniciar/parar, editar até 100 ativos por conta, acompanhar análise e contratos |
 | `/limits` | Somente capacidade: quantidade e valor de contratos simultâneos |
 | `/strategies` | Biblioteca de versões JSON/Python; não seleciona uma estratégia global |
 | `/market` | Escolha do par para ver o gráfico de velas e calendário |
@@ -22,7 +22,7 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 | Arquivo | Responsabilidade |
 |---|---|
 | `app/core.py` | Modelos, indicadores integrados, SQLite, métricas, exposição e backtest |
-| `app/operations.py` | Até cinco associações explícitas e migração do plano anterior |
+| `app/operations.py` | Associações explícitas por conta e migração do plano anterior |
 | `app/cycles.py` | Resultados por ciclo de cada par, parada persistente e novo ciclo manual |
 | `app/engine.py` | Agendamento por par, controles, compra, liquidação, heartbeat/reconexão |
 | `app/strategies.py` | Gramática JSON, biblioteca imutável, hash e metadados |
@@ -36,9 +36,9 @@ O layout comum e somente o fragmento da página são renderizados no servidor po
 
 ## Motor e garantias de execução
 
-Um worker ASGI e um `engine.gate` serializam mutações e compras. Não escale esse motor horizontalmente. O serviço Python só calcula direções e não negocia. Reinício nunca reativa entradas; recuperação transitória segue a política de retomada controlada da versão 3.4.
+Um worker ASGI e um `engine.gate` por conta serializam mutações e compras daquela conta. Intenções persistidas antes da rede bloqueiam outras compras enquanto não confirmadas. Não escale esse motor horizontalmente. O serviço Python só calcula direções e não negocia. Reinício nunca reativa entradas; recuperação transitória segue a política de retomada controlada da versão 3.4.
 
-Em cada ciclo: consulta saldo quando necessário, confere todos os contratos conhecidos, verifica a capacidade, os ciclos individuais e o relógio, e percorre os pares habilitados em ordem rotativa. Cada par tem estado próprio: velas, último minuto avaliado, sinal, horário e motivo. Transportes/compras usam uma única conexão e são enviados em sequência; contratos em pares diferentes podem permanecer abertos simultaneamente. Não há envio atômico de cinco compras no mesmo instante. Histórico do mesmo minuto já avaliado não é requisitado novamente; contratos são conferidos no máximo uma vez a cada 10 s por ID, deixando margem para propostas/compras com até cinco posições. Os [limites oficiais da API](https://developers.deriv.com/docs/limits/) podem mudar; uma falha continua pausando entradas, sem reenvio de compra.
+Em cada ciclo: consulta saldo quando necessário, confere todos os contratos conhecidos, verifica a capacidade, os ciclos individuais e o relógio, e percorre os pares habilitados em ordem rotativa. Cada par tem estado próprio: velas, último minuto avaliado, sinal, horário e motivo. Transportes/compras usam uma conexão por conta e são enviados em sequência; contratos em pares diferentes podem permanecer abertos simultaneamente. Não há envio atômico de cinco compras no mesmo instante. Histórico do mesmo minuto já avaliado não é requisitado novamente; contratos são conferidos no máximo uma vez a cada 10 s por ID, deixando margem para propostas/compras com até cinco posições. Os [limites oficiais da API](https://developers.deriv.com/docs/limits/) podem mudar; uma falha continua pausando entradas, sem reenvio de compra.
 
 Somente velas completas, ordenadas e contínuas entram no sinal. Histórico suficiente é exigido pela estratégia. Relógio da VPS com mais de 10 s de divergência pausa o motor. Sinais com mais de 12 s após o fechamento são descartados, inclusive após cálculo/proposta; script lento não autoriza entrada atrasada.
 
@@ -50,15 +50,15 @@ O orçamento individual exige `pnl_realizado − stake_aberto_do_par − próxim
 
 `POST /api/operations/{symbol}/pause` para novas entradas daquele par, sem vender contratos. Operador pode pausar. A pausa individual grava o latch sincronamente no event loop sem aguardar o gate de uma proposta em andamento; a guarda final antes de reservar/comprar observa essa parada. Não altera configuração nem cria novo ciclo nessa fase. `POST /api/operations/{symbol}/restart` é administrativo: confere conta/modo esperados, ausência de pendência do par, compra incerta em toda instalação, avaliação e confirmação real. Cria novo ciclo sem apagar ordens antigas. Pode rearmar um par enquanto outros contratos confirmados continuam; se o motor estiver ativo, esse par pode voltar a entrar. Motor parado não é iniciado pelo endpoint. Uma compra incerta continua sendo um bloqueio global, independentemente dos ciclos.
 
-Uma ordem `pending` é gravada/commitada antes de `buy`, com unicidade conta/símbolo/vela e snapshot ID/nome/versão/hash. Resposta válida vira `open`; recusa explícita vira `rejected`; confirmação perdida/inválida vira `uncertain`. Qualquer `pending`/`uncertain` ou operação de outra conta/modo/moeda bloqueia todos os pares. Não há reenvio automático; restaure a configuração e confira o extrato. O sistema não alega exactly-once pela rede.
+Uma ordem `pending` é gravada/commitada antes de `buy`, com unicidade conta/símbolo/vela e snapshot ID/nome/versão/hash. Resposta válida vira `open`; recusa explícita vira `rejected`; confirmação perdida/inválida vira `uncertain`. Qualquer `pending`/`uncertain` ou contrato sem conta vinculada bloqueia todos os pares; contratos confirmados de outras contas vinculadas são acompanhados pelos respectivos motores. Não há reenvio automático; restaure a configuração e confira o extrato. O sistema não alega exactly-once pela rede.
 
 Parar marca `running=False` imediatamente, antes de esperar a seção crítica; uma proposta em andamento é revalidada antes da compra. Contratos já comprados continuam até a liquidação, mesmo parado. Reiniciar entradas com contratos conhecidos exige conta/modo correspondentes; não pode haver compra incerta. Capacidade e orçamento continuam valendo. Falha de execução de um script pausa novas entradas em todos os pares; liquidações continuam sendo acompanhadas.
 
 ## Persistência e migração
 
-SQLite WAL, `synchronous=FULL`, conexão única usada no event loop. Cálculo de backtest vai para thread com dados/definições capturados, sem conexão SQLite.
+SQLite WAL, `synchronous=FULL`, conexões por motor, usadas no mesmo event loop. Cálculo de backtest vai para thread com dados/definições capturados, sem conexão SQLite.
 
-`integrations.operations_demo` e `operations_real` guardam arrays de até cinco linhas. Ausência é migrada uma única vez da configuração/seleção antiga, se existia configuração, seleção ou histórico; nova instalação começa com plano vazio. Depois disso, lista vazia é uma escolha explícita, sem fallback. Linhas antigas sem limites individuais recebem cópia dos valores antes globais; valores individuais presentes não são sobrescritos. `cycle_id=0` marca histórico legado: só ordens ainda pendentes são adotadas pelo novo ciclo; liquidações históricas continuam no desempenho, fora dos contadores novos. As chaves históricas `strategy_demo/real` existem somente para migração; não controlam o motor. O antigo endpoint de seleção por modo responde 410.
+`integrations.operations_demo` e `operations_real` preservam planos legados. Na UI atual, `<account_key>:operations_demo/real` guarda até 100 linhas da conta correspondente. Ausência é migrada uma única vez da configuração/seleção antiga, se existia configuração, seleção ou histórico; nova instalação começa com plano vazio. Depois disso, lista vazia é uma escolha explícita, sem fallback. Linhas antigas sem limites individuais recebem cópia dos valores antes globais; valores individuais presentes não são sobrescritos. `cycle_id=0` marca histórico legado: só ordens ainda pendentes são adotadas pelo novo ciclo; liquidações históricas continuam no desempenho, fora dos contadores novos. As chaves históricas `strategy_demo/real` existem somente para migração; não controlam o motor. O antigo endpoint de seleção por modo responde 410.
 
 Configurações salvas antes da versão 3 recebem `max_open_trades=1` e `max_open_stake=stake_anterior`. Não elevar exposição automaticamente. Novas configurações têm até cinco posições/5 unidades de exposição, sempre sujeitas aos limites individuais de cada ciclo. Ativo/entrada/vencimento antigos ainda existem no modelo legado para compatibilidade/migração; execução e backtest usam os valores explícitos da linha de operação. Não use esses campos como uma seleção global.
 
@@ -90,7 +90,7 @@ Não somar demo/real/contas/moedas diferentes. Dashboard usa liquidações no pe
 
 Backtest exige escolher um par cadastrado, captura sua versão/configuração/modo/conta e usa somente o passado, entrada aproximada na abertura seguinte e últimos 30% do arquivo. JSON: até 100 mil velas. Python: até 2 mil e orçamento de 30 s (mais término da chamada em curso). Avaliação bloqueia início/edição; cancelamento espera o trabalho protegido terminar antes de liberar o estado. Não aplica calendário, limites do ciclo, latência ou pagamento variável. Registra versão/hash/par no relatório. Não é comprovação de lucro.
 
-Heartbeat/reconexão e outbox Telegram continuam independentes: falha de alerta não reenvia compra; reconexão deixa o motor parado; contratos conhecidos continuam sendo conferidos. Fila tem deduplicação local e até cinco tentativas, sem garantia de entrega única pela rede. Sem internet/energia, não existe alerta imediato pela própria VPS.
+Heartbeat/reconexão e outbox Telegram continuam independentes: falha de alerta não reenvia compra; reconexão aplica a política de retomada autorizada por conta; contratos conhecidos continuam sendo conferidos. Fila tem deduplicação local e até cinco tentativas, sem garantia de entrega única pela rede. Sem internet/energia, não existe alerta imediato pela própria VPS.
 
 A instalação principal Docker publica só `127.0.0.1:18080`; runner usa apenas volume de socket compartilhado. Supervisor aceita JSON, mas Python importado exige provisionar o runner isolado. Não houve validação autenticada em conta real ou instalação na VPS do usuário. Confira `docs/VALIDACAO.md`.
 
@@ -122,6 +122,20 @@ Troca de conta pela UI permite confirmar parada de análises se não há contrat
 
 Engine.resume_plan contém snapshot de assets, conta/modo/moeda e gerações de parada, apenas em memória. Exceções de transporte capturam o snapshot antes de suspender; recusas lógicas, IA, limites, parada e compra incerta não criam intenção de retomada. restore_after_connection consulta contratos sob gate, compara o snapshot e chama start com contexto/configuração/geração esperados. Nenhuma compra ocorre no processo de retomada; compras futuras passam pelo ciclo normal. Uma política admin em integrations.reconnection permite desativar e cancelar snapshots. O default ativado corresponde à nova autorização explícita do usuário.
 
-AIAdvisor (app/ai_strategy.py) usa Responses API fixa, sem tools e com JSON Schema estrito CALL/PUT/NONE+motivo. Campos extras e respostas incompletas/refusadas bloqueiam a consulta. Input contém somente símbolo, duração e 100 OHLC fechados, além da orientação; não inclui saldo, conta, limites financeiros ou credenciais de corretora. Chave criptografada; configuração em /api/ai admin com motor parado/sem pendências. ai_calls contabiliza tentativas antes da rede; ai_versions preserva modelo/orientação por hash imutável. Metadata das ordens inclui esse hash. Builtin AI não é removível/downloadável e não roda em backtest offline. O runner Python continua sem rede/credenciais.
+AIAdvisor (app/ai_strategy.py) usa Responses API fixa, sem tools e com JSON Schema estrito CALL/PUT/NONE+motivo. Campos extras e respostas incompletas/refusadas bloqueiam a consulta. Input contém somente símbolo, duração e 100 OHLC fechados, além da orientação; não inclui saldo, conta, limites financeiros ou credenciais de corretora. Chave criptografada; configuração em /api/ai admin, com invalidação de respostas de uma orientação anterior. ai_calls contabiliza tentativas antes da rede; ai_versions preserva modelo/orientação por hash imutável. Metadata das ordens inclui esse hash. Builtin AI não é removível/downloadável e não roda em backtest offline. O runner Python continua sem rede/credenciais.
 
 Erros de configuração usam app/validation.py com campos permitidos, nunca input/raw ctx. CapacityConflict informa entrada/capacidade e localização; AssetOperation usa códigos próprios para perda máxima, EMAs e horários. Frontend mantém aviso no formulário, destaca o campo e conserva o rascunho após falha. Telegram usa mensagens sanitizadas por categoria, verificação getMe/getChat sem envio, teste com formulário salvo e retry_after.
+
+## Arquitetura multicontas (3.5)
+
+`Fleet` em `app/fleet.py` mantém registro `integrations.trading_accounts` e um Engine/Journal/conexão/task por conta. Somente Deriv está implementada. Namespace estável usa SHA-256 de modo+account_id com prefixo deriv; nunca é credencial. Ao carregar a UI nova, o motor legado é suspenso sob gate/geração de parada, evitando duas execuções para a mesma conta. Início/reinício da aplicação permanece parado.
+
+Cada namespace possui `account_config`, `operations_demo/real` e `reconnection`. A migração copia configuração/plano legado somente para sua conta correspondente e somente se o namespace não existe. Nova conta do mesmo tipo recebe plano vazio. Registro de ciclos e ordens continua nas tabelas existentes, com filtro por conta/modo/moeda. `Journal.isolated` restringe pendências conhecidas àquela conta, mantendo bloqueio global para compra incerta ou conta sem vínculo. Tokens, usuários, scripts, ordens e chave de criptografia são preservados.
+
+`GET /api/fleet` apresenta contas e operações sem segredos/velas; `account_key` nas APIs de operações/status/limites/análise/backtest/exportação escolhe o motor sem trocar o contexto de outro. Modos/IDs esperados continuam validados em mutações. `/api/fleet/{key}/check` verifica conexão/saldo sem iniciar operações. Biblioteca é compartilhada, versões imutáveis e associações de todas as contas protegem remoção. Resultados/relatórios não são somados nem reutilizados entre contas.
+
+`entry_rejections` persiste recusas explícitas por conta/modo/ativo/vela/etapa, com código/mensagem sanitizados. Proposta recusada não cria ordem nem derruba uma conexão válida. Compra recusada conserva ordem rejected; resposta perdida continua uncertain e não é reenviada. O painel separa recusas de perdas realizadas.
+
+UI: um cadastro em dialog, conta por operação, uma ação de iniciar/pausar por linha, demais controles no menu. Filtro de conta nas páginas de resultado é apenas visual. `workspace.css` define o visual responsivo sobre componentes compartilhados. Campos avançados ficam em details. Não reintroduzir modo global nem um formulário de dezenas de moedas na página.
+
+IA suporta adaptadores fixos OpenAI Responses e Gemini generateContent/JSON Schema, sem ferramentas/código. Chaves segregadas por provedor. Provedor/modelo/prompt são versionados; configuração alterada/desabilitada durante consulta descarta a resposta antes de propor compra. API não chama modelo ao salvar. Cota global diária continua persistida; Gemini gratuito depende do projeto/quota do provedor, nunca há fallback pago automático.

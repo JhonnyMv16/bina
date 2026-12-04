@@ -6,8 +6,8 @@ from pathlib import Path
 TEMPLATES=Path(__file__).parent/'templates'
 # path, fragment, title, description, admin only, menu group
 PAGES=(
-    ('/','dashboard','Dashboard','Resultados e desempenho da conta selecionada.',False,'Operação'),
-    ('/operations','operations','Operações','Até cinco pares, com uma estratégia própria para cada um.',False,'Operação'),
+    ('/','dashboard','Dashboard','Acompanhe seu capital e os resultados de cada conta.',False,'Operação'),
+    ('/operations','operations','Operações','Estratégias e contas independentes para cada moeda.',False,'Operação'),
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
     ('/limits','limits','Capacidade da conta','Quantidade e valor total de contratos abertos; metas e perdas são individuais.',False,'Operação'),
     ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
@@ -15,7 +15,7 @@ PAGES=(
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
     ('/activity','activity','Diário do sistema','Eventos recentes, falhas e mudanças administrativas.',False,'Análise'),
-    ('/settings','settings','Contas Deriv','Credenciais separadas para demonstração e conta real.',True,'Administração'),
+    ('/settings','settings','Multicontas','Conecte contas demo e reais, com saldos e limites separados.',True,'Administração'),
     ('/ai','ai','Inteligência artificial','Configure a análise experimental das velas por IA.',True,'Administração'),
     ('/telegram','telegram','Alertas Telegram','Preferências e histórico de entrega dos alertas.',True,'Administração'),
     ('/users','users','Usuários','Cadastro, perfis e gerenciamento dos acessos.',True,'Administração'),

@@ -174,11 +174,26 @@ class StrategyStore:
         self.get(identifier)
         self.journal.save_integration('strategy_'+mode,identifier)
 
+    def references(self,identifier):
+        registry=self.journal.integration('trading_accounts',{});out=[]
+        migrated=set()
+        for key,c in registry.items():
+            assets=self.journal.integration(key+':operations_'+c['mode'])
+            if assets is not None:
+                old=self.journal.integration('account_'+c['mode'],{})
+                if old.get('account_id')==c['account_id']:migrated.add(c['mode'])
+            elif c.get('legacy'):assets=self.journal.integration('operations_'+c['mode'],[])
+            out.extend(dict(account=c['account_id'],mode=c['mode'],symbol=a['symbol']) for a in assets or [] if a['strategy_id']==identifier)
+        if not self.journal.namespace:
+            for mode in ('demo','real'):
+                if mode not in migrated:
+                    assets=self.journal.integration('operations_'+mode)
+                    if assets is None and self.selected(mode)==identifier:out.append(dict(mode=mode,symbol='legado'))
+                    out.extend(dict(mode=mode,symbol=a['symbol']) for a in assets or [] if a['strategy_id']==identifier)
+        return out
+
     def remove(self,identifier):
         if identifier in (BUILTIN,AI_ID):raise ValueError('A estratégia integrada não pode ser removida.')
         self.get(identifier)
-        for mode in ('demo','real'):
-            assets=self.journal.integration('operations_'+mode)
-            if (assets is None and self.selected(mode)==identifier) or (assets is not None and any(a['strategy_id']==identifier for a in assets)):
-                raise ValueError('Troque a estratégia dos pares que usam esta versão em Operações antes de removê-la.')
+        if self.references(identifier):raise ValueError('Troque a estratégia dos pares que usam esta versão em Operações antes de removê-la.')
         self.db.execute('DELETE FROM strategies WHERE id=?',(identifier,));self.db.commit()

@@ -97,18 +97,18 @@ class IncrementalAPITests(unittest.TestCase):
         return getattr(self.c,method)('/api/operations/'+path+'?mode=demo&account=DD',headers=self.h,**({'json':data} if data is not None else {}))
     def asset(self,symbol):return {'symbol':symbol,'strategy_id':BUILTIN}
 
-    def test_add_while_other_active_edit_one_and_five_pair_limit(self):
+    def test_add_more_than_five_while_other_active_and_edit_one(self):
         self.assertEqual(self.post('asset',self.asset(PAIRS[0])).status_code,201)
         self.assertEqual(self.post(PAIRS[0]+'/start',{}).status_code,200)
         self.e.broker.open.assert_awaited_once()
         for s in PAIRS[1:]:self.assertEqual(self.post('asset',self.asset(s)).status_code,201)
-        self.assertEqual(self.post('asset',self.asset('frxNZDUSD')).status_code,400)
+        self.assertEqual(self.post('asset',self.asset('frxNZDUSD')).status_code,201)
         self.assertTrue(self.e.is_active(PAIRS[0]));self.assertFalse(self.e.is_active(PAIRS[1]))
         self.assertEqual(self.post('asset/'+PAIRS[0],self.asset(PAIRS[0]),'put').status_code,400)
         self.assertEqual(self.post('asset/'+PAIRS[1],{**self.asset(PAIRS[1]),'stake':2},'put').status_code,200)
         self.assertTrue(self.e.is_active(PAIRS[0]));self.assertFalse(self.e.is_active(PAIRS[1]))
         self.assertEqual(self.post('asset/'+PAIRS[1],method='delete').status_code,200)
-        self.assertEqual(len(self.c.get('/api/operations').json()['assets']),4)
+        self.assertEqual(len(self.c.get('/api/operations').json()['assets']),5)
 
     def test_confirmed_other_contract_allows_adding_but_target_edit_and_uncertainty_block(self):
         self.post('asset',self.asset(PAIRS[0]))

@@ -140,7 +140,8 @@ class ConfigurationErrorsTests(unittest.TestCase):
         self.assertEqual(r.status_code,400);self.assertIn('offline',r.text)
         self.assertFalse(self.c.get('/api/status').json()['evaluating'])
         self.main.app.state.engine.running=True
-        self.assertEqual(self.c.put('/api/ai',headers=self.h,json=body).status_code,400)
+        self.assertEqual(self.c.put('/api/ai',headers=self.h,json=body).status_code,200)
+        self.assertTrue(self.main.app.state.engine.running)
         self.main.app.state.engine.running=False
         self.c.post('/api/users',headers=self.h,json={'username':'operator','password':'ai-operator-password-123','role':'operator'})
         self.c.post('/api/auth/login',headers=self.h,json={'username':'operator','password':'ai-operator-password-123'})

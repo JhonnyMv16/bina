@@ -22,10 +22,10 @@ ops.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN),dict
 cycles=OperationCycles(j)
 assets=[]
 for a in ops.get():assets.append({**a.model_dump(),'strategy':store.metadata(a.strategy_id,a.config(j.config())),'cycle':cycles.status(a),'analysis':dict(candles=[dict(close=1),dict(close=2)],reason='Teste local',signal=None,analyzed_at=0)})
-status=dict(mode='demo',account='D',running=False,connected=True,configured=True,reconnecting=False,evaluating=False,reason='Simulação local',balance=100,currency='USD',last_balance_at=0,operations=assets,exposure=dict(count=0,stake=0,uncertain=False),unresolved=0,open_orders=[],config=j.config().model_dump(),metrics=j.metrics(),trades=[],logs=[],report=None,calendar=dict(configured=False,error='',events=0,updated_at=0))
+status=dict(mode='demo',account='D',running=False,connected=True,configured=True,reconnecting=False,evaluating=False,reason='Simulação local',balance=100,currency='USD',last_balance_at=0,operations=assets,exposure=dict(count=0,stake=0,uncertain=False),unresolved=0,open_orders=[],config=j.config().model_dump(),metrics=j.metrics(),trades=[],logs=[],report=None,rejections=[],auth_type='oauth',auth_expires_at=1999999999,auth_expired=False,reconnection=dict(auto_resume=True,waiting=[]),calendar=dict(configured=False,error='',events=0,updated_at=0))
 fixtures=[]
 for role in ('admin','operator'):
     for path,_,_,_,restricted,_ in PAGES:
         if restricted and role!='admin':continue
-        dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root))
+        dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root,html=render_page(path,role)))
 print(json.dumps(dict(pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

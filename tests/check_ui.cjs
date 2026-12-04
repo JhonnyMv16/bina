@@ -1,93 +1,82 @@
 'use strict';
-const {spawnSync}=require('node:child_process'),fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const result=spawnSync(process.env.PYTHON||'python',['tests/ui_fixtures.py'],{encoding:'utf8',maxBuffer:10*1024*1024});if(result.status!==0)throw Error(result.stderr);
-const fixtures=JSON.parse(result.stdout),source=fs.readFileSync('app/static/app.js','utf8'),operations=fs.readFileSync('app/static/operations.js','utf8');
+// Native browser, deterministic API fixtures. No external requests, orders or alerts.
+const {chromium}=require('playwright'),{spawnSync}=require('node:child_process'),fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm');
+const result=spawnSync(process.env.PYTHON||'python',['tests/ui_fixtures.py'],{encoding:'utf8',maxBuffer:12*1024*1024});if(result.status!==0)throw Error(result.stderr);
+const fixtures=JSON.parse(result.stdout);
 const callback=fs.readFileSync('app/static/deriv-return.js','utf8');
-for(const target of ['/settings?deriv=authorized','/settings?deriv=failed','https://attacker.example']){
- let history='',destination='';vm.runInNewContext(callback,{document:{getElementById:()=>({getAttribute:()=>target})},window:{history:{replaceState:(_,__,path)=>history=path},location:{replace:url=>destination=url}}});
- assert.equal(history,'/deriv/callback');assert.equal(destination,target.startsWith('/settings?')?target:'/settings');
-}
+for(const target of ['/settings?deriv=authorized','/settings?deriv=failed','https://attacker.example']){let destination='',history='';vm.runInNewContext(callback,{document:{getElementById:()=>({getAttribute:()=>target})},window:{history:{replaceState:(_,__,p)=>history=p},location:{replace:u=>destination=u}}});assert.equal(history,'/deriv/callback');assert.equal(destination,target.startsWith('/settings?')?target:'/settings')}
 (async()=>{
-for(const fixture of fixtures.pages){
- const ids={},events={},calls=[];let intervals=0,redirect='';const status=structuredClone(fixtures.status),catalog=structuredClone(fixtures.catalog),accounts={demo:{},real:{}},link={config:{},accounts:[],ticket:'',message:''},telegram={enabled:false,recent:[],queue:0},ai={enabled:false,model:'gpt-6.2-sol',prompt:'Aguardar quando houver dúvida',max_calls_day:50,calls_today:0};
- class Element{
-  constructor(tag='div',attrs={}){this.tag=tag;this.attrs=attrs;this.children=[];this.events={};this.dataset={};this.value=attrs.value||'';this.type=attrs.type||(tag==='button'?'submit':'text');this.name=attrs.name;this.hidden='hidden' in attrs;this.disabled='disabled' in attrs;this.checked='checked' in attrs;this.textContent='';this.files=[{name:'test.json',size:100}];const classes=new Set();this.classList={toggle:(k,on)=>{const v=on??!classes.has(k);v?classes.add(k):classes.delete(k);return v},remove:k=>classes.delete(k)};}
-  append(...nodes){for(let n of nodes){if(typeof n!=='object'){const t=new Element('#text');t.textContent=String(n);n=t}n.parent=this;this.children.push(n)}}
-  replaceChildren(...n){this.children=[];this.append(...n)}
-  remove(){this.parent.children=this.parent.children.filter(n=>n!==this)}
-  setAttribute(k,v){this.attrs[k]=v;this[k]=v}addEventListener(k,fn){this.events[k]=fn}focus(){}contains(n){return this===n||this.children.some(c=>c.contains(n))}scrollIntoView(){}reset(){}reportValidity(){return true}
-  querySelectorAll(selector){const out=[];const match=n=>selector==='[name]'?!!n.name:selector==='[data-admin]'?'data-admin'in n.attrs:selector==='button[type=submit]'?n.tag==='button'&&n.type==='submit':n.tag===selector;const walk=n=>{for(const c of n.children){if(match(c))out.push(c);walk(c)}};walk(this);return out}
-  querySelector(s){return this.querySelectorAll(s)[0]||null}
-  get elements(){const out=[];const walk=n=>{for(const c of n.children){if(['input','select','textarea','button','fieldset'].includes(c.tag))out.push(c);walk(c)}};walk(this);for(const e of out)if(e.name)out[e.name]=e;out.namedItem=k=>out.find(e=>e.name===k);return out}
- }
- const build=n=>{const e=new Element(n.tag,n.attrs);if(n.attrs.id)ids[n.attrs.id]=e;for(const c of n.children)e.append(build(c));if(e.tag==='select')e.value=e.children.find(c=>'selected'in c.attrs)?.value||e.children[0]?.value||'';return e};const root=build(fixture.tree);
- class FormDataMock{constructor(form){this.map=new Map();for(const e of form.elements)if(e.name)this.map.set(e.name,e.type==='file'?e.files[0]:String(e.value))}get(k){return this.map.get(k)}set(k,v){this.map.set(k,v)}[Symbol.iterator](){return this.map[Symbol.iterator]()}}
- const ctx=vm.createContext({console,FormData:FormDataMock,Option:class extends Element{constructor(text,value){super('option',{value});this.textContent=text}},document:{getElementById:id=>ids[id]||null,createElement:tag=>new Element(tag),createTextNode:text=>{const e=new Element('#text');e.textContent=text;return e},createElementNS:(_,tag)=>new Element(tag),querySelectorAll:s=>s.startsWith('#')?(ids[s.split(' ')[0].slice(1)]?.querySelectorAll(s.split(' ')[1])||[]):root.querySelectorAll(s),addEventListener:(k,fn)=>events[k]=fn},window:{location:{pathname:fixture.path,origin:'https://bina.example',search:'',assign:url=>{redirect=url}},confirm:()=>true},setTimeout:()=>0,setInterval:()=>intervals++,fetch:async(url,opts)=>{
-  calls.push({url,opts});let data;
-  if(url==='/api/auth/me')data={id:1,username:'test',role:fixture.role};else if(url==='/api/status')data=status;
-  else if(url==='/api/symbols')data=['frxEURUSD','frxGBPUSD','frxUSDJPY','frxAUDUSD','frxEURJPY'].map(symbol=>({symbol,name:symbol.slice(3,6)+'/'+symbol.slice(6),market:'forex',suspended:false}));
-  else if(url==='/api/reconnection'){status.reconnection={auto_resume:JSON.parse(opts.body).auto_resume,waiting:[]};data=status.reconnection;}
-  else if(url==='/api/ai'){if(opts.method==='PUT'){const body=JSON.parse(opts.body);Object.assign(ai,body);delete ai.api_key;ai.key_configured=true;}data=structuredClone(ai);}
-  else if(url==='/api/calendar')data={source:'Fonte de teste',events:1,items:[{at:1796304000,currency:'USD',impact:'High',title:'Evento sintético de teste'}],updated_at:1796304000,note:'Teste sem rede',error:''};
-  else if(url.startsWith('/api/analytics?'))data=fixtures.analytics;else if(url==='/api/strategies'&&opts.method==='GET')data=catalog;
-  else if(url==='/api/operations')data={mode:'demo',account:'D',assets:status.operations};
-  else if(url.startsWith('/api/operations/asset')&&['POST','PUT'].includes(opts.method)){
-   const body=JSON.parse(opts.body);if(body.stake>body.max_loss)return{status:422,ok:false,json:async()=>({detail:'Valor por entrada (10,00) maior que Perda máxima líquida (5,00). Reduza a entrada.',field_errors:[{field:'stake',message:'Corrija a entrada'}]})};assert.equal(typeof body.profit_target,'number');assert.equal(typeof body.max_loss,'number');assert.ok(Array.isArray(body.allowed_hours));assert.ok(body.min_payout<=2);assert.ok(url.endsWith('?mode=demo&account=D'));
-   const asset={...body,active:false,strategy:catalog.items.find(i=>i.id===body.strategy_id),cycle:structuredClone(fixtures.status.operations[0].cycle),analysis:{reason:'Pronto para iniciar',candles:[]}};
-   if(opts.method==='POST')status.operations.push(asset);else status.operations=status.operations.map(a=>a.symbol===body.symbol?asset:a);data={ok:true};
+ const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{})});
+ try{for(const fixture of fixtures.pages){
+ const context=await browser.newContext({viewport:{width:1440,height:1080}}),page=await context.newPage(),errors=[],calls=[];
+ page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+ let status=structuredClone(fixtures.status),catalog=structuredClone(fixtures.catalog),link={config:{},accounts:[],ticket:'',message:''},ai={provider:'gemini',enabled:false,model:'gemini-2.5-flash-lite',prompt:'Aguardar quando houver dúvida',max_calls_day:50,calls_today:0},telegram={enabled:false,recent:[],queue:0};
+ const demo={key:'demo-key',provider:'deriv',...status},real={key:'real-key',provider:'deriv',...structuredClone(status),mode:'real',account:'REAL123',operations:[],balance:50};
+ const accounts=[demo,real];
+ await page.route('**/*',async route=>{
+  const request=route.request(),u=new URL(request.url()),path=u.pathname,method=request.method();let data;
+  if(u.origin!=='http://bina.test')return route.abort();
+  if(path.startsWith('/static/')){const file='app'+path;if(!fs.existsSync(file))return route.fulfill({status:404,body:''});return route.fulfill({contentType:path.endsWith('.css')?'text/css':'text/javascript',body:fs.readFileSync(file,'utf8')})}
+  if(!path.startsWith('/api/'))return route.fulfill({contentType:'text/html',body:fixture.html});
+  calls.push({path,query:u.search,method});const body=request.postDataJSON?.(),account=accounts.find(c=>c.key===u.searchParams.get('account_key'))||demo;
+  if(path==='/api/auth/me')data={id:1,username:'test',role:fixture.role};
+  else if(path==='/api/fleet')data={accounts,max_assets:100};
+  else if(path==='/api/status')data=account;
+  else if(path==='/api/analytics')data={...fixtures.analytics,mode:account.mode,account:account.account};
+  else if(path==='/api/strategies')data=catalog;
+  else if(path==='/api/symbols')data=['frxEURUSD','frxGBPUSD','frxUSDJPY','frxAUDUSD','frxEURJPY','frxNZDUSD'].map(symbol=>({symbol,name:symbol.slice(3,6)+'/'+symbol.slice(6),market:'forex',suspended:false}));
+  else if(path.startsWith('/api/operations/asset')){
+   assert.ok(u.searchParams.has('account_key'));assert.equal(u.searchParams.get('mode'),account.mode);assert.equal(u.searchParams.get('account'),account.account);
+   if(method==='DELETE'){const symbol=decodeURIComponent(path.split('/').pop());account.operations=account.operations.filter(a=>a.symbol!==symbol);data={ok:true}}
+   else{if(body.stake>body.max_loss)return route.fulfill({status:422,json:{detail:'A entrada supera a perda máxima. Reduza o valor ou ajuste a perda.',field_errors:[{field:'stake'}]}});
+    const asset={...body,active:false,strategy:catalog.items.find(i=>i.id===body.strategy_id),cycle:structuredClone(fixtures.status.operations[0].cycle),analysis:{reason:'Aguardando início'}};
+    if(method==='POST')account.operations.push(asset);else account.operations=account.operations.map(a=>a.symbol===body.symbol?asset:a);data={ok:true};}
   }
-  else if(url.startsWith('/api/operations/')&&(url.includes('/start?')||url.includes('/stop?'))){const symbol=decodeURIComponent(url.split('/')[3]),asset=status.operations.find(a=>a.symbol===symbol);asset.active=url.includes('/start?');status.running=status.operations.some(a=>a.active);data={ok:true};}
-  else if(url.startsWith('/api/limits?')&&opts.method==='PUT'){const b=JSON.parse(opts.body);assert.deepEqual(Object.keys(b).sort(),['max_open_stake','max_open_trades']);assert.equal(typeof b.max_open_stake,'number');assert.equal(typeof b.max_open_trades,'number');data={ok:true}}
-  else if(url==='/api/deriv/link')data=structuredClone(link);
-  else if(url==='/api/deriv/pat'){const b=JSON.parse(opts.body);assert.equal(b.token,'test-only-pat');link.ticket='test-ticket';link.message='Escolha';link.accounts=[{account_id:'D',mode:'demo',currency:'USD'},{account_id:'R',mode:'real',currency:'USD'}];data=structuredClone(link)}
-  else if(url==='/api/deriv/select'){const b=JSON.parse(opts.body);assert.equal(b.mode,'demo');assert.equal(b.account_id,'D');assert.equal(b.ticket,link.ticket);accounts.demo={account_id:'D',token_configured:true,auth_type:'pat'};data={ok:true}}
-  else if(url==='/api/deriv/oauth'&&opts.method==='PUT'){link.config=JSON.parse(opts.body);link.accounts=[];link.message='';data={ok:true}}
-  else if(url==='/api/deriv/oauth/start')data={url:'https://auth.deriv.com/oauth2/auth?test-only=1'};
-  else if(url==='/api/users')data=[{id:1,username:'admin',role:'admin',active:1,created:1}];else if(url==='/api/accounts')data=structuredClone(accounts);else if(url==='/api/telegram'){if(opts.method==='PUT'){const body=JSON.parse(opts.body);Object.assign(telegram,body);telegram.token_configured=true;delete telegram.token;}data=structuredClone(telegram);}
-  else if(url==='/api/telegram/check')data={ok:true,message:'Token validado e destino localizado.'};
-  else if(url==='/api/telegram/test')data={ok:true};
-  else if(url==='/api/strategies/validate'||url==='/api/strategies'&&opts.method==='POST')data=catalog.items[1];
-  else throw Error('Unexpected API '+url);
-  return{status:200,ok:true,json:async()=>data};
- }});
- vm.runInContext(source,ctx);vm.runInContext(operations,ctx);await events.DOMContentLoaded();
- assert.equal(ids.toast.textContent,'',fixture.path+' '+ids.toast.textContent);assert.equal(intervals,1);assert.equal(calls.some(c=>c.url.startsWith('/api/analytics?')),!!ids.period);
- if(fixture.path==='/'){for(const id of ['start','stop','connect','operationPlanForm','limitsForm'])assert.equal(ids[id],undefined);assert.ok(ids.pairPerformance)}
- if(ids.limitsFields)assert.equal(ids.limitsFields.disabled,fixture.role!=='admin');
- if(ids.limitsForm&&fixture.role==='admin'){await ids.limitsForm.events.submit({preventDefault(){},target:ids.limitsForm});assert.ok(calls.some(c=>c.url.startsWith('/api/limits?mode=demo&account=D')))}
- if(ids.patLinkForm){
-  assert.equal(ids.patLinkForm.parent.tag,'details');assert.equal('open' in ids.patLinkForm.parent.attrs,false,'PAT must be collapsed by default');
-  assert.equal(ids.oauthConfigForm.elements.redirect_uri.value,'https://bina.example/deriv/callback');assert.equal(ids.oauthAuthorize.disabled,true);
-  ids.patLinkForm.elements.app_id.value='pat-app';ids.patLinkForm.elements.token.value='test-only-pat';
-  await ids.patLinkForm.events.submit({preventDefault(){},target:ids.patLinkForm});assert.equal(ids.patLinkForm.elements.token.value,'');assert.equal(ids.derivAccountChoices.children.length,2);
-  await ids.derivAccountChoices.children[0].querySelector('button').events.click();assert.ok(calls.some(c=>c.url==='/api/deriv/select'));
-  ids.oauthConfigForm.elements.client_id.value='oauth-app';await ids.oauthConfigForm.events.submit({preventDefault(){},target:ids.oauthConfigForm});assert.equal(ids.oauthAuthorize.disabled,false);
-  await ids.oauthAuthorize.events.click({target:ids.oauthAuthorize});assert.ok(redirect.startsWith('https://auth.deriv.com/oauth2/auth?'));
- }
- if(ids.aiForm){ids.aiForm.elements.api_key.value='fake-ai-key';await ids.aiForm.events.submit({preventDefault(){},target:ids.aiForm});assert.equal(ids.aiForm.elements.api_key.value,'');assert.ok(calls.some(c=>c.url==='/api/ai'&&c.opts.method==='PUT'))}
- if(ids.telegramForm){ids.telegramForm.elements.chat_id.value='1234';ids.telegramForm.elements.token.value='123456:'+('a'.repeat(30));await ids.telegramCheck.events.click({target:ids.telegramCheck});assert.equal(ids.telegramForm.elements.token.value,'');const check=calls.findIndex(c=>c.url==='/api/telegram/check'),save=calls.findIndex(c=>c.url==='/api/telegram'&&c.opts.method==='PUT');assert.ok(check>save);assert.equal(calls.some(c=>c.url==='/api/telegram/test'),false);await ids.telegramTest.events.click({target:ids.telegramTest});assert.ok(calls.some(c=>c.url==='/api/telegram/test'))}
- if(ids.operationFields){
-  assert.equal(ids.operationFields.disabled,fixture.role!=='admin');assert.equal(ids.assetsEditor.children.length,1);
-  for(const id of ['start','stop','connect'])assert.equal(ids[id],undefined,'global controls must be absent');
-  assert.ok(calls.some(c=>c.url==='/api/symbols'),'currency catalog loads automatically');
-  assert.equal(ids.analysisCards.children.length,2);
-  const findButton=(i,action)=>ids.analysisCards.children[i].querySelectorAll('button').find(b=>b.dataset.action===action);
-  await findButton(0,'start').events.click();assert.equal(status.operations[0].active,true);assert.equal(status.operations[1].active,undefined);assert.equal(ids.mode.disabled,false);
-  status.available_modes={demo:true,real:false};ids.mode.value='real';await ids.mode.events.change({target:ids.mode});assert.equal(ids.mode.value,'demo');assert.ok(ids.toast.textContent.includes('ainda não foi vinculada'));assert.equal(status.operations[0].active,true);
+  else if(path.startsWith('/api/operations/')){const parts=path.split('/'),asset=account.operations.find(a=>a.symbol===parts[3]);assert.ok(asset);if(parts[4]==='start')asset.active=true;else if(parts[4]==='stop')asset.active=false;else throw Error(path);data={ok:true}}
+  else if(path==='/api/limits'){Object.assign(account.config,body);data=body;}
+  else if(path==='/api/reconnection'){account.reconnection={...body,waiting:[]};data=account.reconnection;}
+  else if(path==='/api/ai'){if(method==='PUT'){Object.assign(ai,body);delete ai.api_key;ai.key_configured=true;}data=ai;}
+  else if(path==='/api/deriv/link')data=link;
+  else if(path==='/api/deriv/oauth'){link.config=body;data={ok:true};}
+  else if(path==='/api/deriv/oauth/start')data={url:'http://bina.test/settings?authorized=1'};
+  else if(path==='/api/deriv/pat'){link={...link,ticket:'test-ticket',message:'Selecione',accounts:[{account_id:'D',mode:'demo',currency:'USD'},{account_id:'REAL123',mode:'real',currency:'USD'}]};data=link;}
+  else if(path==='/api/deriv/select')data={ok:true};
+  else if(path.endsWith('/check')&&path.startsWith('/api/fleet/'))data={ok:true,message:'Conta verificada. Nenhuma entrada iniciada.'};
+  else if(path==='/api/calendar')data={source:'Calendário de teste',events:1,items:[{at:1796304000,currency:'USD',impact:'High',title:'Evento de teste'}],updated_at:1796304000,note:'Teste sem rede',error:''};
+  else if(path==='/api/users')data=[{id:1,username:'admin',role:'admin',active:1,created:1}];
+  else if(path==='/api/telegram'){if(method==='PUT'){Object.assign(telegram,body);delete telegram.token;telegram.token_configured=true}data=telegram;}
+  else if(path==='/api/telegram/check')data={ok:true,message:'Token validado e destino localizado.'};
+  else if(path==='/api/telegram/test')data={ok:true};
+  else throw Error('API inesperada: '+path);
+  return route.fulfill({json:data});
+ });
+ await page.goto('http://bina.test'+fixture.path);await page.waitForFunction(()=>document.getElementById('user').textContent.startsWith('test'));
+ await page.waitForTimeout(120);assert.deepEqual(errors,[],fixture.path);assert.equal(await page.locator('#mode').count(),0,'no global account switch');
+ if(fixture.path==='/operations'){
+  await page.waitForSelector('.operation-row');assert.equal(await page.locator('.operation-row').count(),2);assert.equal(await page.locator('#assetDialog').isVisible(),false);
+  await page.locator('.operation-row').first().getByRole('button',{name:'Iniciar',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.operation-row button[data-action=stop]'));
+  assert.ok(demo.operations[0].active);
   if(fixture.role==='admin'){
-   ids.autoResume.checked=true;await ids.reconnectionForm.events.submit({preventDefault(){},target:ids.reconnectionForm});assert.equal(status.reconnection.auto_resume,true);
-   assert.equal(ids.operationFields.disabled,false,'adding must remain available while another pair analyzes');
-   const fields=()=>ids.assetsEditor.querySelectorAll('[name]');
-   const add=async(symbol)=>{const f=fields(),currency=f.find(e=>e.name==='symbol'),strategy=f.find(e=>e.name==='strategy_id');assert.equal(currency.tag,'select');assert.equal(currency.value,'');assert.equal(strategy.value,'');currency.value=symbol;strategy.value=fixtures.py.id;if(symbol==='frxUSDJPY'){f.find(e=>e.name==='stake').value=10;await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(ids.assetError.hidden,false);assert.equal(currency.value,symbol);assert.equal(f.find(e=>e.name==='stake').attrs['aria-invalid'],'true');f.find(e=>e.name==='stake').value=1;f.find(e=>e.name==='profit_target').value=50;}await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(fields().find(e=>e.name==='symbol').value,'','successful save clears currency');assert.equal(fields().find(e=>e.name==='strategy_id').value,'','successful save clears strategy');};
-   await add('frxUSDJPY');assert.equal(ids.analysisCards.children.length,3);assert.equal(status.operations[0].active,true);assert.equal(status.operations[2].active,false);
-   await findButton(1,'edit').events.click();assert.equal(fields().find(e=>e.name==='symbol').value,'frxGBPUSD');fields().find(e=>e.name==='stake').value=2;await ids.operationPlanForm.events.submit({preventDefault(){},target:ids.operationPlanForm});assert.equal(status.operations[1].stake,2);assert.equal(status.operations[0].active,true);
-   await add('frxAUDUSD');await add('frxEURJPY');assert.equal(status.operations.length,5);assert.equal(ids.operationFields.disabled,true);
-   await findButton(1,'edit').events.click();assert.equal(ids.operationFields.disabled,false,'editing remains possible at five currencies');
+   await page.locator('#addAsset').click();await page.locator('#assetAccount').selectOption('real-key');await page.locator('[name=symbol]').selectOption('frxUSDJPY');await page.locator('[name=strategy_id]').selectOption('builtin:ema-rsi');
+   await page.locator('[name=stake]').fill('10');await page.locator('#saveAsset').click();await page.waitForSelector('#assetError:not([hidden])');assert.equal(await page.locator('[name=stake]').inputValue(),'10');assert.equal(await page.locator('[name=stake]').getAttribute('aria-invalid'),'true');
+   await page.locator('[name=stake]').fill('1');await page.locator('[name=profit_target]').fill('50');await page.locator('#saveAsset').click();await page.waitForFunction(()=>!document.getElementById('assetDialog').open);assert.equal(real.operations.length,1);assert.ok(demo.operations[0].active);
+   await page.locator('#addAsset').click();assert.equal(await page.locator('[name=symbol]').inputValue(),'');assert.equal(await page.locator('[name=strategy_id]').inputValue(),'');assert.equal(await page.locator('#assetAccount').inputValue(),'');await page.locator('#cancelAsset').click();
+   const second=page.locator('.operation-row').nth(1);await second.locator('.row-menu>summary').click();await second.getByRole('button',{name:'Editar',exact:true}).click();assert.equal(await page.locator('[name=symbol]').inputValue(),'frxGBPUSD');await page.locator('[name=stake]').fill('2');await page.locator('#saveAsset').click();await page.waitForFunction(()=>!document.getElementById('assetDialog').open);assert.equal(demo.operations[1].stake,2);
+   if(process.env.UI_SCREENSHOT_DIR){await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/operations-desktop.png'});await page.setViewportSize({width:390,height:844});await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/operations-mobile.png'});}
   }
-  await findButton(0,'stop').events.click();assert.equal(status.operations[0].active,false);assert.equal(status.operations[0].cycle.id,fixtures.status.operations[0].cycle.id);
+  await page.locator('.operation-row').first().getByRole('button',{name:'Pausar',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.operation-row button[data-action=stop]'));assert.equal(demo.operations[0].active,false);
  }
- if(ids.calendarRows){assert.ok(calls.some(c=>c.url==='/api/calendar'));assert.equal(ids.calendarRows.children.length,1);assert.ok(ids.calendar.textContent.includes('Fonte de teste'))}
- if(ids.strategyRows)assert.equal(ids.strategySelection,undefined);
-}
-console.log(`UI smoke: ${fixtures.pages.length} page/role combinations; independent start/stop, add during analysis, clear draft, edit saved rows, currency dropdown, real-mode hint, calendar and OAuth passed (simulated DOM/API).`);
+ if(fixture.path==='/settings'){
+  assert.equal(await page.locator('.account-row').count(),2);await page.locator('.account-row').nth(1).getByRole('button',{name:'Verificar'}).click();await page.getByText('Conta verificada. Nenhuma entrada iniciada.',{exact:true}).first().waitFor();
+  await page.locator('#showAccountLink').click();await page.locator('#oauthSetup').waitFor();assert.equal(await page.locator('#oauthSetup').getAttribute('open'),'');await page.locator('#oauthConfigForm [name=client_id]').fill('oauth-app');await page.locator('#oauthConfigForm button').click();await page.waitForFunction(()=>!document.getElementById('oauthAuthorize').disabled);
+  await page.locator('summary',{hasText:'Conexão avançada com Token PAT'}).click();await page.locator('#patLinkForm [name=app_id]').fill('test-app');await page.locator('#patLinkForm [name=token]').fill('test-token');await page.locator('#patLinkForm button').click();await page.waitForSelector('#linkResults:not([hidden])');assert.equal(await page.locator('#accountDialog').isVisible(),false);await page.locator('#derivAccountChoices button').last().click();assert.ok(calls.some(c=>c.path==='/api/deriv/select'));
+ }
+ if(fixture.path==='/ai'){await page.locator('[name=prompt]').fill('Orientação alterada durante as análises');await page.locator('#aiForm button[type=submit]').click();await page.waitForFunction(()=>document.getElementById('toast').textContent.includes('salva'));assert.equal(ai.prompt,'Orientação alterada durante as análises');assert.equal(ai.provider,'gemini');}
+ if(fixture.path==='/telegram'){await page.locator('[name=chat_id]').fill('1234');await page.locator('[name=token]').fill('123456:'+'a'.repeat(30));await page.locator('#telegramCheck').click();await page.waitForFunction(()=>document.getElementById('toast').textContent.includes('Token validado'));assert.ok(calls.findIndex(c=>c.path==='/api/telegram'&&c.method==='PUT')<calls.findIndex(c=>c.path==='/api/telegram/check'));assert.ok(!calls.some(c=>c.path==='/api/telegram/test'));}
+ if(fixture.path==='/'&&fixture.role==='admin'&&process.env.UI_SCREENSHOT_DIR){await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/dashboard-desktop.png'});await page.setViewportSize({width:390,height:844});await page.screenshot({path:process.env.UI_SCREENSHOT_DIR+'/dashboard-mobile.png'});}
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),fixture.path+' overflow at '+width)}
+ assert.deepEqual(errors,[],fixture.path);await context.close();
+ }
+ console.log(`Browser checks passed: ${fixtures.pages.length} page/role combinations, desktop/mobile, account-scoped operations, dialogs, OAuth, prompt editing, Telegram and no external requests.`);
+ }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

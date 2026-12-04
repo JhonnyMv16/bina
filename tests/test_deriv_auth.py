@@ -204,7 +204,7 @@ class LinkAPITests(unittest.TestCase):
         self.client.post('/api/deriv/pat',headers=H,json=PAT)
         self.assertEqual(self.select().status_code,200)
         e.running=True
-        self.assertEqual(self.client.post('/api/deriv/pat',headers=H,json=PAT).status_code,400)
+        self.assertEqual(self.client.post('/api/deriv/pat',headers=H,json=PAT).status_code,200)
         self.assertEqual(self.select().status_code,400)
         e.running=False;e.evaluating=True
         self.assertEqual(self.select().status_code,400)
@@ -212,7 +212,8 @@ class LinkAPITests(unittest.TestCase):
         from app.core import Settings
         self.client.portal.call(lambda:e.journal.reserve('SAME_USER_DEMO',Settings(),100,'CALL'))
         self.assertEqual(self.client.post('/api/deriv/pat',headers=H,json={**PAT,'token':'renewed-test-secret'}).status_code,200)
-        self.assertEqual(self.select('real','SAME_USER_REAL').status_code,400)
+        self.assertEqual(self.select('real','SAME_USER_REAL').status_code,200)
+        self.assertEqual(e.broker.account,'SAME_USER_DEMO')
         self.assertEqual(self.select().status_code,200)
         self.assertEqual(e.broker.token,'renewed-test-secret')
         self.assertEqual(self.client.get('/api/status').json()['unresolved'],1);self.assertFalse(e.running)

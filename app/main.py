@@ -22,7 +22,8 @@ from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES
 from .python_strategy import PythonStrategy
-from .operations import OperationPlan,LimitsInput,AssetOperation
+from .operations import OperationPlan,LimitsInput,AssetOperation,MAX_ASSETS
+from .fleet import Fleet,account_key as trading_key
 from .validation import CapacityConflict,field_errors
 from .ai_strategy import AIAdvisor,AIInput
 from .auth import Auth,COOKIE,LoginInput,PasswordInput,CreateUserInput,UpdateUserInput,ResetUserPasswordInput,UserNotFound
@@ -70,10 +71,12 @@ async def lifespan(app):
     app.state.telegram=Telegram(journal,vault)
     app.state.ai=AIAdvisor(journal,vault)
     app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL',''),automatic=True,journal=journal),app.state.telegram,ai=app.state.ai)
+    app.state.fleet=Fleet(app.state.engine,vault,app.state.telegram,app.state.ai)
     journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
     tasks=[asyncio.create_task(app.state.engine.run()),asyncio.create_task(app.state.telegram.run())]
     try: yield
     finally:
+        await app.state.fleet.close()
         app.state.engine.running=False
         for task in tasks:task.cancel()
         for task in tasks:
@@ -124,7 +127,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.4.0'}
+async def health():return {'ok':True,'version':'3.5.0'}
 
 
 @app.get('/login')
@@ -216,19 +219,47 @@ async def reset_user_password(data:ResetUserPasswordInput,user_id:int=APIPath(ge
 
 
 @app.get('/api/status',dependencies=[Depends(authenticated)])
-async def status():
-    e=app.state.engine
+async def status(account_key:str=Query('',max_length=64)):
+    return engine_status(app.state.fleet.resolve(account_key))
+
+def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
-    r=e.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    return dict(version='3.4.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    saved_report=latest_report(e.journal)
+    return dict(version='3.5.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
         operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
-        trades=e.journal.history(),calendar=e.calendar.status(),logs=logs,
-        unresolved=len(e.journal.unresolved()),report=json.loads(r['value']) if r else None)
+        trades=e.journal.history(),rejections=e.journal.rejections(),calendar=e.calendar.status(),logs=logs,
+        unresolved=len(e.journal.unresolved()),report=saved_report)
+
+
+@app.get('/api/fleet',dependencies=[Depends(authenticated)])
+async def fleet_status():
+    f=app.state.fleet
+    await f.activate()
+    rows=[]
+    for c in f.public():
+        e=f.get(c['key']);data=engine_status(e)
+        for a in data['operations']:a['analysis'].pop('candles',None)
+        rows.append({**c,**data})
+    known={(c['account_id'],c['mode']) for c in f.registry.values()}
+    orphans=[r for r in f.root.journal.unresolved() if (r['account'],r['mode']) not in known]
+    return {'accounts':rows,'orphan_orders':orphans,'max_assets':MAX_ASSETS,'providers':[{'id':'deriv','name':'Deriv','enabled':True}]}
+
+
+@app.post('/api/fleet/{account_key}/check',dependencies=[Depends(administrator)])
+async def check_account(account_key:str):
+    await app.state.fleet.activate()
+    e=app.state.fleet.get(account_key)
+    async with e.gate:
+        if not e.connected:await e.broker.open()
+        await e.broker.balance();e.journal.currency=e.broker.currency;e.last_balance_at=time.time()
+        c=app.state.fleet.registry[account_key];c['currency']=e.broker.currency;app.state.fleet.persist()
+        e.reconnect_needed=False
+    return {'ok':True,'message':f'Conta {e.broker.mode} verificada · {e.broker.currency} · saldo {e.broker.balance_value:.2f}. Nenhuma entrada iniciada.'}
 
 
 @app.get('/api/accounts',dependencies=[Depends(administrator)])
@@ -253,6 +284,7 @@ async def account_save(mode:Literal['demo','real'],data:AccountInput):
         if not data.token and (changed or not old.get('token_encrypted')):raise ValueError('Informe o token ao configurar ou trocar uma conta.')
         value=dict(app_id=data.app_id,account_id=data.account_id,token_encrypted=app.state.vault.encrypt(data.token) if data.token else old['token_encrypted'])
         if not changed:value['currency']=old.get('currency','')
+        await app.state.fleet.save(mode,{**value,'auth_type':'pat'})
         j.save_integration('account_'+mode,value)
         if mode==e.broker.mode:
             await e.broker.close();e.broker=make_broker(j,app.state.vault,mode)
@@ -281,7 +313,6 @@ async def link_status(request:Request):
 async def link_pat(data:PATInput,request:Request):
     e=app.state.engine
     async with e.gate:
-        require_link_idle(allow_pending=True)
         rows=await discover_accounts(data.token,data.app_id)
         owner=link_owner(request)
         app.state.deriv_link.clear_owner(owner)
@@ -291,7 +322,6 @@ async def link_pat(data:PATInput,request:Request):
 @app.put('/api/deriv/oauth',dependencies=[Depends(administrator)])
 async def oauth_config(data:OAuthInput):
     async with app.state.engine.gate:
-        require_link_idle()
         app.state.engine.journal.save_integration('deriv_oauth',data.model_dump())
         app.state.deriv_link.flows.clear();app.state.deriv_link.stages.clear()
     return {'ok':True}
@@ -301,7 +331,6 @@ async def oauth_config(data:OAuthInput):
 async def oauth_start(request:Request):
     from urllib.parse import urlsplit
     async with app.state.engine.gate:
-        require_link_idle(allow_pending=True)
         config=app.state.engine.journal.integration('deriv_oauth',{})
         p=urlsplit(config.get('redirect_uri',''))
         if p.netloc.lower()!=request.headers.get('host','').lower() or (p.scheme!='https' and secure_cookie()):
@@ -330,24 +359,26 @@ async def oauth_callback(request:Request):
 
 @app.post('/api/deriv/select',dependencies=[Depends(administrator)])
 async def link_select(data:SelectionInput,request:Request):
-    e=app.state.engine;j=e.journal
+    f=app.state.fleet;e=app.state.engine;j=e.journal
+    value=app.state.deriv_link.selection(link_owner(request),data)
+    key=trading_key(data.mode,value['account_id'])
     async with e.gate:
-        require_link_idle(allow_pending=True)
-        value=app.state.deriv_link.selection(link_owner(request),data)
-        pending=j.unresolved()
         old=j.integration('account_'+data.mode,{})
-        renewal=(old.get('account_id')==value['account_id'] and old.get('app_id')==value['app_id']
-                 and old.get('auth_type','pat')==value['auth_type'] and e.broker.mode==data.mode and e.broker.account==value['account_id']
-                 and all(row['account']==value['account_id'] and row['mode']==data.mode for row in pending))
-        if pending and not renewal:
-            raise ValueError('Há operações pendentes. Apenas renovar a autorização da mesma conta e aplicativo é permitido; não troque de conta.')
-        j.save_integration('account_'+data.mode,value)
-        if data.mode==e.broker.mode:
+        same_root=e.broker.mode==data.mode and e.broker.account==value['account_id']
+        if not f.started and e.broker.mode==data.mode and not e.broker.configured and j.unresolved():
+            raise ValueError('Há operações pendentes. Restaure a conta original antes de vincular outra neste modo.')
+        if same_root:
+            renewal=(old.get('app_id')==value['app_id'] and old.get('auth_type','pat')==value['auth_type'])
+            if e.running or e.evaluating or (j.unresolved() and not renewal):
+                raise ValueError('Pare as análises desta conta antes de renovar. Aguarde contratos antes de trocar o aplicativo ou método.')
+        await f.save(data.mode,value)
+        if not old or old.get('account_id')==value['account_id']:
+            j.save_integration('account_'+data.mode,value)
+        if data.mode==e.broker.mode and not f.started and (same_root or not e.broker.configured):
             await e.broker.close();e.broker=make_broker(j,app.state.vault,data.mode)
             e.reconnect_needed=False;e.reset_analysis();e.last_balance_at=None
-            e.reason='Conta vinculada. Abra Operações e clique em Conectar Deriv.'
-        j.log(f'Conta {data.mode} vinculada pelo painel. Credencial protegida; motor permanece parado.')
-    return {'ok':True,'mode':data.mode,'account_id':value['account_id']}
+        j.log(f'Conta {data.mode} vinculada em Multicontas. Nenhuma operação iniciada.')
+    return {'ok':True,'key':key,'mode':data.mode,'account_id':value['account_id']}
 
 
 class ModeInput(BaseModel):
@@ -360,7 +391,7 @@ async def switch_mode(data:ModeInput):
     e=app.state.engine
     async with e.gate:
         if e.running or e.journal.unresolved():raise ValueError('Pare o robô e liquide/confira as operações antes de trocar a conta.')
-        if not e.journal.integration('account_'+data.mode):raise ValueError('Conta '+data.mode+' ainda não vinculada ao BINA. Abra Contas Deriv, autorize pelo OAuth e vincule uma conta desse tipo. Se a Deriv não listar uma conta real de opções, confira sua ativação no site dela.')
+        if not e.journal.integration('account_'+data.mode):raise ValueError('Conta '+data.mode+' ainda não vinculada ao BINA. Abra Multicontas, autorize pelo OAuth e vincule uma conta desse tipo. Se a Deriv não listar uma conta real de opções, confira sua ativação no site dela.')
         await e.broker.close()
         e.broker=make_broker(e.journal,app.state.vault,data.mode)
         e.journal.save_integration('selected_mode',data.mode)
@@ -390,11 +421,11 @@ async def connect():
 
 
 @app.get('/api/symbols',dependencies=[Depends(authenticated)])
-async def symbols():return await app.state.engine.broker.symbols()
+async def symbols(account_key:str=Query('',max_length=64)):return await app.state.fleet.resolve(account_key).broker.symbols()
 
 
 @app.get('/api/calendar',dependencies=[Depends(authenticated)])
-async def economic_calendar():
+async def economic_calendar(account_key:str=Query('',max_length=64)):
     await app.state.engine.calendar.refresh()
     return app.state.engine.calendar.status()
 
@@ -405,8 +436,8 @@ class ReconnectionInput(BaseModel):
 
 
 @app.put('/api/reconnection',dependencies=[Depends(administrator)])
-async def reconnection_save(data:ReconnectionInput):
-    e=app.state.engine
+async def reconnection_save(data:ReconnectionInput,account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     e.journal.save_integration('reconnection',data.model_dump())
     if not data.auto_resume:e.resume_plan=None;e.stop_generation+=1
     e.journal.log('Retomada após reconexão '+('ativada para entradas previamente autorizadas.' if data.auto_resume else 'desativada.'))
@@ -425,6 +456,9 @@ async def settings(config:Settings):
 
 
 def strategy_idle(engine):
+    for child in app.state.fleet.engines.values():
+        if child is not engine and (child.running or child.evaluating or child.journal.unresolved()):
+            raise ValueError("Pare as análises e aguarde os contratos das contas antes de alterar a biblioteca de estratégias.")
     if engine.running or engine.evaluating or engine.journal.unresolved():
         raise ValueError('Pare o robô e aguarde a liquidação/conferência e a avaliação histórica antes de alterar estratégias.')
 
@@ -437,24 +471,24 @@ async def ai_config():return app.state.ai.public()
 async def ai_save(data:AIInput):
     e=app.state.engine
     async with e.gate:
-        strategy_idle(e);app.state.ai.save(data);e.reset_analysis()
+        app.state.ai.save(data)
         e.journal.log('Configuração da IA atualizada no painel. Nenhuma consulta ou compra foi enviada ao salvar.')
     return app.state.ai.public()
 
 
 @app.get('/api/operations',dependencies=[Depends(authenticated)])
-async def operation_plan():
-    e=app.state.engine
+async def operation_plan(account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     return dict(mode=e.broker.mode,account=e.broker.account,assets=e.operation_rows())
 
 @app.put('/api/operations')
-async def save_operation_plan(data:OperationPlan,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def save_operation_plan(data:OperationPlan,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         strategy_idle(e)
         if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue antes de salvar.')
         e.operations.save(data);e.reset_analysis();e.journal.log(f"Plano de {len(data.assets)} pares em {mode} salvo por {user['username']}. Robô parado.")
-    return await operation_plan()
+    return await operation_plan(account_key)
 
 class CycleRestartInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -474,44 +508,44 @@ def asset_editable(e,symbol):
 
 
 @app.post('/api/operations/asset',status_code=201)
-async def add_operation(data:AssetOperation,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def add_operation(data:AssetOperation,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         check_operation_context(e,mode,account);asset_editable(e,data.symbol)
         assets=e.operations.get()
         if any(a.symbol.casefold()==data.symbol.casefold() for a in assets):raise ValueError('Este par já está cadastrado. Use Editar na lista.')
-        if len(assets)>=5:raise ValueError('Limite de cinco moedas cadastradas. Remova um par parado antes de adicionar outro.')
+        if len(assets)>=MAX_ASSETS:raise ValueError(f'Limite de {MAX_ASSETS} moedas por conta. A capacidade de contratos é configurada separadamente.')
         e.operations.save(OperationPlan(assets=[*assets,data]));e.analysis.pop(data.symbol,None)
         # Adding a row never adds it to a currently running legacy start-all plan.
         if e.running and e.active_symbols is None:e.active_symbols={a.symbol for a in assets if a.enabled}
         e.journal.log(f'{data.symbol}: par cadastrado por {user["username"]}; análise permanece parada.')
-    return await operation_plan()
+    return await operation_plan(account_key)
 
 
 @app.put('/api/operations/asset/{symbol}')
-async def edit_operation(symbol:str,data:AssetOperation,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def edit_operation(symbol:str,data:AssetOperation,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         check_operation_context(e,mode,account);asset_editable(e,symbol);e.operations.asset(symbol)
         if data.symbol!=symbol:raise ValueError('O par não pode mudar ao editar. Cadastre outra moeda separadamente.')
         e.operations.save(OperationPlan(assets=[data if a.symbol==symbol else a for a in e.operations.get()]))
         e.analysis.pop(symbol,None);e.journal.log(f'{symbol}: configuração alterada por {user["username"]}; ciclo e histórico preservados.')
-    return await operation_plan()
+    return await operation_plan(account_key)
 
 
 @app.delete('/api/operations/asset/{symbol}')
-async def delete_operation(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def delete_operation(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         check_operation_context(e,mode,account);asset_editable(e,symbol);e.operations.asset(symbol)
         e.operations.save(OperationPlan(assets=[a for a in e.operations.get() if a.symbol!=symbol]))
         e.analysis.pop(symbol,None);e.journal.log(f'{symbol}: removido do plano por {user["username"]}; histórico preservado.')
-    return await operation_plan()
+    return await operation_plan(account_key)
 
 
 @app.post('/api/operations/{symbol}/start')
-async def start_operation(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated)):
-    e=app.state.engine;check_operation_context(e,mode,account)
+async def start_operation(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key);check_operation_context(e,mode,account)
     stop_token=(e.stop_generation,e.pair_stop_generation.get(symbol,0))
     if mode=='real' and not data.confirm_real:raise ValueError('Confirme explicitamente o início deste par em conta real.')
     # Connecting cannot place a trade. Recheck the expected account under the gate.
@@ -530,14 +564,14 @@ async def start_operation(symbol:str,data:CycleRestartInput,mode:Literal['demo',
 
 
 @app.post('/api/operations/{symbol}/stop')
-async def stop_operation(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated)):
-    e=app.state.engine;check_operation_context(e,mode,account);await e.stop_pair(symbol)
+async def stop_operation(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key);check_operation_context(e,mode,account);await e.stop_pair(symbol)
     return {'ok':True,'symbol':symbol}
 
 
 @app.post('/api/operations/{symbol}/pause')
-async def pause_pair(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated)):
-    e=app.state.engine
+async def pause_pair(symbol:str,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     # Synchronous stop on the DB event loop: do not wait behind an in-flight proposal.
     # analyze_asset rechecks this durable stop immediately before reserving/sending buy.
     check_operation_context(e,mode,account);asset=e.operations.asset(symbol)
@@ -547,8 +581,8 @@ async def pause_pair(symbol:str,mode:Literal['demo','real']=Query(...),account:s
 
 
 @app.post('/api/operations/{symbol}/restart')
-async def restart_pair(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def restart_pair(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         check_operation_context(e,mode,account)
         if e.evaluating or e.journal.exposure()['uncertain']:raise ValueError('Aguarde a avaliação e confira compras incertas antes de iniciar outro ciclo.')
@@ -560,11 +594,11 @@ async def restart_pair(symbol:str,data:CycleRestartInput,mode:Literal['demo','re
 
 
 @app.get('/api/limits',dependencies=[Depends(authenticated)])
-async def operation_limits():return LimitsInput.model_validate(app.state.engine.journal.config().model_dump(include=set(LimitsInput.model_fields)))
+async def operation_limits(account_key:str=Query('',max_length=64)):return LimitsInput.model_validate(app.state.fleet.resolve(account_key).journal.config().model_dump(include=set(LimitsInput.model_fields)))
 
 @app.put('/api/limits')
-async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator)):
-    e=app.state.engine
+async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(administrator),account_key:str=Query('',max_length=64)):
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         strategy_idle(e)
         if mode!=e.broker.mode or account!=e.broker.account:raise ValueError('A conta mudou. Recarregue antes de salvar.')
@@ -577,7 +611,7 @@ async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Que
 @app.get('/api/strategies',dependencies=[Depends(administrator)])
 async def strategy_list():
     e=app.state.engine
-    return {'items':[{**item,'used_by':e.operations.uses(item['id'])} for item in e.strategies.list()],'mode':e.broker.mode}
+    return {'items':[{**item,'used_by':e.strategies.references(item['id'])} for item in e.strategies.list()],'mode':e.broker.mode}
 
 
 @app.get('/api/strategies/template',dependencies=[Depends(administrator)])
@@ -629,7 +663,9 @@ async def strategy_source(strategy_id:str):
 async def strategy_remove(strategy_id:str,user=Depends(administrator)):
     e=app.state.engine
     async with e.gate:
-        strategy_idle(e);e.strategies.remove(strategy_id)
+        strategy_idle(e)
+        if app.state.fleet.uses(strategy_id):raise ValueError('Estratégia associada a uma operação. Remova a associação antes de excluir.')
+        e.strategies.remove(strategy_id)
         e.journal.log(f"Estratégia {strategy_id} removida por {user['username']}. Ordens e relatórios preservados.")
     return {'ok':True}
 
@@ -641,28 +677,31 @@ class StartInput(BaseModel):
 
 @app.post('/api/start',dependencies=[Depends(authenticated)])
 async def start(data:StartInput=StartInput()):
+    if app.state.fleet.started:raise ValueError('Use Iniciar na moeda e conta desejadas em Operações.')
     await app.state.engine.start(confirm_real=data.confirm_real);return {'running':True}
 
 
 @app.post('/api/stop',dependencies=[Depends(authenticated)])
-async def stop():await app.state.engine.stop();return {'running':False}
+async def stop():
+    for engine in [app.state.engine,*app.state.fleet.engines.values()]:await engine.stop()
+    return {'running':False}
 
 
 @app.get('/api/analytics',dependencies=[Depends(authenticated)])
-async def analytics(days:int=Query(default=30,ge=1,le=365)):
-    return app.state.engine.journal.analytics(days)
+async def analytics(days:int=Query(default=30,ge=1,le=365),account_key:str=Query('',max_length=64)):
+    return app.state.fleet.resolve(account_key).journal.analytics(days)
 
 
 @app.get('/api/orders',dependencies=[Depends(authenticated)])
-async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0)):
-    return app.state.engine.journal.history(limit,offset)
+async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),account_key:str=Query('',max_length=64)):
+    return app.state.fleet.resolve(account_key).journal.history(limit,offset)
 
 
 @app.get('/api/export',dependencies=[Depends(authenticated)])
-async def export():
+async def export(account_key:str=Query('',max_length=64)):
     stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled','strategy_id','strategy_name','strategy_version','strategy_sha256','cycle_id']
     writer=csv.DictWriter(stream,fieldnames=fields,extrasaction='ignore');writer.writeheader()
-    for row in app.state.engine.journal.history(100000):writer.writerow(row)
+    for row in app.state.fleet.resolve(account_key).journal.history(100000):writer.writerow(row)
     return Response('\ufeff'+stream.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename=bina-operacoes.csv'})
 
 
@@ -684,10 +723,10 @@ async def telegram_check():return await app.state.telegram.check()
 
 
 @app.post('/api/backtest',dependencies=[Depends(authenticated)])
-async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(0.8)):
+async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(0.8),account_key:str=Query('',max_length=64)):
     raw=await file.read(8_000_001)
     if len(raw)>8_000_000:raise ValueError('CSV excede 8 MB.')
-    e=app.state.engine
+    e=app.state.fleet.resolve(account_key)
     async with e.gate:
         strategy_idle(e)
         asset=e.operations.asset(symbol);config=asset.config(e.journal.config());mode=e.broker.mode;account=e.broker.account
@@ -717,11 +756,18 @@ async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(
     finally:e.evaluating=False
 
 
+def latest_report(journal):
+    for row in journal.db.execute('SELECT value FROM reports ORDER BY id DESC'):
+        data=json.loads(row['value'])
+        if data.get('account')==journal.account and data.get('mode')==journal.mode:return data
+    return None
+
+
 @app.get('/api/report',dependencies=[Depends(authenticated)])
-async def report():
-    row=app.state.engine.journal.db.execute('SELECT value FROM reports ORDER BY id DESC LIMIT 1').fetchone()
-    if not row:raise HTTPException(404,'Nenhuma avaliação realizada.')
-    return JSONResponse(json.loads(row['value']),headers={'Content-Disposition':'attachment; filename=avaliacao.json'})
+async def report(account_key:str=Query('',max_length=64)):
+    data=latest_report(app.state.fleet.resolve(account_key).journal)
+    if data is None:raise HTTPException(404,'Nenhuma avaliação realizada nesta conta.')
+    return JSONResponse(data,headers={'Content-Disposition':'attachment; filename=avaliacao.json'})
 
 
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')

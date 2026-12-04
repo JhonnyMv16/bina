@@ -62,7 +62,7 @@ Use `{"all":[condição, condição]}` para AND e `{"any":[condição, condiçã
 
 1. Valide o JSON em **Validar arquivo**. A validação verifica formato e regras, não rentabilidade.
 2. Cadastre a versão. O sistema gera um identificador e SHA-256 do conteúdo normalizado e grava o JSON no SQLite, sem usar o nome do arquivo como caminho na VPS.
-3. Abra **Operações** e associe a versão a um dos até cinco pares. Cada par tem seu próprio valor, vencimento e estratégia. Os planos de demo e real são separados; não há estratégia padrão por modo. Salvar o plano não inicia entradas.
+3. Abra **Operações** e associe a versão a um dos até 100 ativos por conta. Cada par tem seu próprio valor, vencimento e estratégia. Os planos de demo e real são separados; não há estratégia padrão por modo. Salvar o plano não inicia entradas.
 4. Em **Avaliação histórica**, envie um CSV escolhendo o par cadastrado e a conta/modo desejado. O relatório registra nome, versão, ID e hash do script usado. O teste é uma aproximação OHLC e não comprova lucro.
 5. Valide em demo antes de operar. Importar um script não autoriza início em real; a confirmação de início real permanece obrigatória.
 

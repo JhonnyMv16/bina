@@ -88,8 +88,8 @@ class MultiEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.b.buys,0);self.assertFalse(self.e.running)
 
 class OperationModelTests(unittest.TestCase):
-    def test_max_five_unique_pairs_and_explicit_strategy(self):
-        for data in [{'assets':[dict(symbol=s,strategy_id=BUILTIN) for s in PAIRS+["frxUSDCAD"]]}, {'assets':[dict(symbol=PAIRS[0],strategy_id=BUILTIN)]*2},{'assets':[dict(symbol=PAIRS[0])]}]:
+    def test_max_100_unique_pairs_and_explicit_strategy(self):
+        for data in [{'assets':[dict(symbol=s,strategy_id=BUILTIN) for s in [f"ASSET{i}" for i in range(101)]]}, {'assets':[dict(symbol=PAIRS[0],strategy_id=BUILTIN)]*2},{'assets':[dict(symbol=PAIRS[0])]}]:
             with self.assertRaises(ValueError):OperationPlan.model_validate(data)
     def test_legacy_plan_migration_is_once_and_preserves_exposure(self):
         with tempfile.TemporaryDirectory() as d:
@@ -121,7 +121,7 @@ class OperationsApiTests(unittest.TestCase):
         r=self.c.put('/api/operations?mode=demo',headers=self.h,json=plan().model_dump());self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(len(self.c.get('/api/status').json()['operations']),5);self.assertNotIn('strategy_info',self.c.get('/api/status').json())
         self.assertEqual(self.c.put('/api/strategies/selection/demo',headers=self.h,json={'strategy_id':BUILTIN}).status_code,410)
-        excessive=plan().model_dump();excessive['assets'].append(dict(symbol='frxUSDCAD',strategy_id=BUILTIN))
+        excessive=plan().model_dump();excessive['assets']=[dict(symbol=f'ASSET{i}',strategy_id=BUILTIN) for i in range(101)]
         self.assertEqual(self.c.put('/api/operations?mode=demo',headers=self.h,json=excessive).status_code,422)
         self.assertEqual(self.c.put('/api/operations?mode=real',headers=self.h,json=plan().model_dump()).status_code,400)
     def test_permissions_and_limits_validate_against_each_entry(self):

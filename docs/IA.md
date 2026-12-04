@@ -1,19 +1,32 @@
-# IA no BINA
+# IA no BINA 3.5
 
-A opção foi adicionada, mas permanece desativada até o administrador configurar. Em Inteligência artificial, cadastre uma chave da API OpenAI, modelo disponível na sua conta, orientação e máximo de consultas diárias. Salvar não consulta o provedor. Em Operações, escolha Análise por IA na moeda desejada; comece em demo. Uma chave não é solicitada pelo chat nem pelo .env.
+A estratégia é opcional e inicia desativada. Escolha o provedor na página Inteligência artificial, cadastre sua chave, ajuste a orientação e o limite diário, salve e selecione Análise por IA na operação. Credenciais ficam no banco criptografado; nunca no chat ou .env.
 
-O modelo recebe as últimas 100 velas fechadas de um minuto, símbolo e vencimento. Ele propõe CALL, PUT ou NONE com motivo curto. O app valida essa resposta e conserva as mesmas regras de ciclo, exposição, saldo, pagamento mínimo, horário, calendário, proposta e compra. A IA não pode mudar entrada, meta, perda, modo ou credenciais. Não são anexados identificação da conta, saldo, tokens da Deriv ou senhas. A orientação cadastrada pelo administrador é enviada ao provedor: não escreva segredos nesse campo.
+## Gratuita ou paga?
 
-A integração usa Responses API com JSON Schema estrito, sem ferramentas/execução de código e store=false. Resposta incompleta, campo extra, recusa, quota ou timeout pausam entradas; não há retry pago automático. A consulta só começa até 3 segundos após fechar a vela; depois disso aguarda outra sem gastar chamada. Vários pares de IA são avaliados sequencialmente e podem aguardar a próxima janela. A validade final do sinal continua 12 segundos: uma resposta lenta pode ser descartada. Não promete acertar o mercado ou ser superior a uma regra determinística.
+| Provedor | Uso no BINA | Cobrança |
+|---|---|---|
+| Gemini | `gemini-2.5-flash-lite` inicial, configurável | Existe nível gratuito em projetos elegíveis, com cotas. Para evitar cobrança, use projeto sem faturamento. Chave em https://aistudio.google.com/apikey |
+| OpenAI | Responses API, modelo configurável | Faturamento/créditos de API separados do ChatGPT. O BINA não inclui saldo de API |
 
-O modelo inicial configurável é gpt-6.2-sol; o acesso e a compatibilidade dependem da sua conta e podem mudar. Não são fixados preços no código. Uso da API pode gerar cobrança; cada tentativa conta para a cota diária global da instalação, inclusive falhas. O número de chamadas não limita exatamente o gasto em dinheiro. Confira orçamento e uso no provedor. A quota é por dia na Bahia e não reinicia ao trocar demo/real ou reiniciar o app.
+As condições e cotas do Google podem mudar. Dados do nível gratuito podem ser usados pelo provedor para melhorar produtos. Não escreva informações pessoais/segredos no prompt. Uma chave ligada a um projeto com faturamento pode gerar cobranças: escolher Gemini no BINA não altera o faturamento desse projeto. O sistema não troca para serviço pago automaticamente. Quota/timeout/recusa interrompem entradas e não disparam retry automático.
 
-Modelo e orientação são registrados em ai_versions por hash imutável; ordens preservam esse hash. Chave de API usa a mesma criptografia e chave de backup da instalação. A IA não é um arquivo Python no runner e não recebe acesso ao banco/socket da corretora. Não há backtest CSV offline dessa opção; nenhum replay envia consultas pagas automaticamente.
+## O que a IA faz
 
-Referências oficiais consultadas:
+Recebe símbolo, vencimento e 100 velas OHLC fechadas de um minuto. Retorna somente CALL, PUT ou NONE e motivo curto em JSON validado. Não recebe identificação da conta, saldo, tokens da Deriv, senhas ou limites financeiros. Não executa código nem chama ferramentas. As mesmas guardas de saldo, ciclo, exposição, calendário, pagamento, proposta e compra se aplicam.
 
-- [Responses e início da API](https://developers.openai.com/api/docs/quickstart)
-- [Respostas estruturadas](https://developers.openai.com/api/docs/guides/structured-outputs)
-- [Modelos atuais e parâmetros](https://developers.openai.com/api/docs/guides/latest-model)
+Pode editar e salvar a orientação com análises em andamento. Provedor/modelo/prompt têm snapshot imutável em ai_versions e hash nas ordens. Se a orientação mudar ou a IA for desabilitada durante uma consulta, a resposta anterior é descartada antes da proposta. A próxima consulta usa a versão salva. Salvar não chama a API, não inicia/paralisa outros pares e não muda os limites financeiros.
 
-Testes usam provedor simulado. Não foi enviada chamada paga nem comprovada rentabilidade. Valide comportamento, custo, latência e disponibilidade em demo antes de considerar uso real.
+Chaves ficam separadas por provedor: uma chave OpenAI nunca é enviada ao Google. Trocar provedor exige a chave correspondente. Os endpoints HTTPS são fixos no código, sem redirecionamento.
+
+Cada tentativa conta antes da rede na cota diária global da instalação (Bahia), inclusive falhas. Não é teto exato de gasto em dinheiro. A cota não reinicia ao trocar conta/provedor ou reiniciar app. Sem execução em backtest offline.
+
+Consulta só começa até três segundos após o fechamento. Entrada precisa permanecer dentro de 12 segundos ao final; respostas atrasadas são descartadas. Muitas operações de IA ou scripts lentos podem perder essa janela. Não há garantia de rentabilidade, precisão ou capacidade ilimitada. Os testes usam APIs e contas simuladas, sem chamadas pagas ou ordens reais.
+
+Referências oficiais consultadas em 04/12/2026:
+
+- https://ai.google.dev/gemini-api/docs/pricing
+- https://ai.google.dev/gemini-api/docs/structured-output
+- https://ai.google.dev/api/generate-content
+- https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform
+- https://developers.openai.com/api/docs/guides/structured-outputs

@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, ConfigDict
 import httpx
-from .broker import BrokerError
+from .broker import BrokerError,BrokerRequestError
 from .core import Journal, Settings, signal
 from datetime import datetime
 from .core import TZ
@@ -31,6 +31,7 @@ class Engine:
         self.evaluating=False
         self.calendar = calendar or Calendar()
         self.running = False
+        self.suspended = False
         self.active_symbols = None  # None only for the legacy start-all API; never persisted
         self.stop_generation=0;self.pair_stop_generation={}
         self.resume_plan=None
@@ -85,12 +86,14 @@ class Engine:
         pair_epoch=lambda:self.pair_stop_generation.get(symbol,0) if symbol else sum(self.pair_stop_generation.values())
         stop_token=stop_token or (self.stop_generation,pair_epoch())
         async with self.gate:
+            if self.suspended:raise ValueError('Use a moeda e a conta em Operações no centro multicontas.')
             if expected and expected!=(self.broker.mode,self.broker.account):raise ValueError('A conta mudou. Recarregue as operações.')
             if self.evaluating:raise ValueError('Aguarde a avaliação histórica terminar antes de iniciar.')
             if not self.connected:raise ValueError('Conecte a conta selecionada primeiro.')
-            if getattr(self.broker,'auth_expired',False):raise ValueError('Autorização OAuth expirada. Autorize novamente em Contas Deriv.')
+            if getattr(self.broker,'auth_expired',False):raise ValueError('Autorização OAuth expirada. Autorize novamente em Multicontas.')
             if getattr(self.broker,'mode','demo')=='real' and not confirm_real:raise ValueError('Confirme explicitamente o início das operações em conta real.')
             rows=self.journal.unresolved()
+            if self.journal.uncertain_any():raise ValueError("Confira a compra incerta antes de iniciar qualquer conta.")
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
             assets=[a for a in self.operations.get() if a.enabled and (symbol is None or a.symbol==symbol)];limits=self.journal.config()
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
@@ -213,7 +216,7 @@ class Engine:
                 self.journal.db.execute("UPDATE orders SET currency=? WHERE account=? AND mode=? AND currency=''",(self.broker.currency,self.broker.account,getattr(self.broker,'mode','demo')));self.journal.db.commit()
             self.phase='consulta dos contratos';await self.settle()
             if self.running and getattr(self.broker,'auth_expired',False):
-                self.halt('Autorização OAuth expirada. Novas entradas paradas; renove em Contas Deriv.','connection');return
+                self.halt('Autorização OAuth expirada. Novas entradas paradas; renove em Multicontas.','connection');return
             limits=self.journal.config();assets=[a for a in self.operations.get() if a.enabled and self.is_active(a.symbol)]
             eligible=[]
             for asset in assets:
@@ -245,6 +248,9 @@ class Engine:
             reason=self.calendar.reason(asset.symbol,time.time())
             if reason:state['reason']=reason;return
         if state.get('last_candle')==int(server_time)//60*60-60:return
+        fetch_bar=int(server_time)//60
+        if state.get('fetch_bar')==fetch_bar:return
+        state['fetch_bar']=fetch_bar
         self.phase='histórico de '+asset.symbol
         raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+60<=server_time),key=lambda c:c.epoch)
         state['candles']=[c.model_dump() for c in rows[-100:]];state['analyzed_at']=time.time();required=custom.required if custom else config.slow*3+2
@@ -260,6 +266,8 @@ class Engine:
         try:
             if getattr(custom,'kind','json')=='ai':
                 direction=await self.ai.signal(rows,config);state['ai_reason']=self.ai.last_reason
+                if not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']:
+                    state['reason']='Orientação da IA alterada durante a consulta. Aguardando próxima vela.';return
             elif getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
             else:direction=custom.signal(rows,config) if custom else signal(rows,config)
         except ValueError as exc:
@@ -274,7 +282,12 @@ class Engine:
         if last and time.time()-last<config.cooldown_seconds:state['reason']='Intervalo mínimo deste par em andamento.';return
         self.phase='saldo antes da entrada de '+asset.symbol;await self.broker.balance()
         if not math.isfinite(self.broker.balance_value) or self.broker.balance_value<config.stake:state['reason']='Saldo insuficiente ou inválido.';self.halt(state['reason']);return
-        self.phase='proposta de '+asset.symbol;proposal=await self.broker.proposal(config,direction);ask,payout=float(proposal['ask_price']),float(proposal['payout'])
+        self.phase='proposta de '+asset.symbol
+        try:proposal=await self.broker.proposal(config,direction)
+        except BrokerRequestError as exc:
+            state['reason']=str(exc);self.journal.reject_entry(asset,candle,direction,'proposal',str(exc))
+            self.journal.log(asset.symbol+': sinal recusado na proposta. '+str(exc));return
+        ask,payout=float(proposal['ask_price']),float(proposal['payout'])
         if not all(math.isfinite(x) for x in (ask,payout)) or not 0<ask<=config.stake:state['reason']='Proposta inválida ou acima da entrada autorizada.';return
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.is_active(asset.symbol):return
@@ -289,11 +302,16 @@ class Engine:
             self.journal.update(oid,status='open',contract_id=cid,stake=actual);state['reason']='Operação aberta; aguardando liquidação.'
             self.journal.log(f'Compra {asset.symbol} {direction}, contrato {cid}, estratégia {meta["name"]} v{meta["version"]}, {actual:.2f} {self.broker.currency}.')
             self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\nEstratégia: {meta["name"]} v{meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {cid}',key=f'buy:{oid}')
-        except BrokerError:self.journal.update(oid,status='rejected');state['reason']='Compra rejeitada pela Deriv.';self.halt(state['reason'])
+        except BrokerError as exc:
+            self.journal.update(oid,status='rejected');state['reason']=('Compra rejeitada pela Deriv. ' if isinstance(exc,BrokerRequestError) else 'Compra não enviada/autorizada. ')+str(exc)
+            if isinstance(exc,BrokerRequestError):self.journal.reject_entry(asset,candle,direction,'buy',state['reason'])
+            self.halt(state['reason'])
         except Exception:self.journal.update(oid,status='uncertain');state['reason']='Resposta de compra perdida ou inválida.';self.halt(state['reason']+' Confira o extrato; todas as novas entradas estão bloqueadas.')
 
     async def run(self):
         while True:
+            if self.suspended:
+                await asyncio.sleep(3);continue
             try:
                 if self.reconnect_needed and not self.connected and time.time()>=self.reconnect_at:
                     try:

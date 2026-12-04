@@ -5,10 +5,10 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 ## Invariantes
 
 - O motor inicia parado. Conforme autorização do usuário, reconexão temporária pode retomar somente pares anteriormente autorizados quando a política auto_resume estiver ativa. Reinício da aplicação nunca retoma compras.
-- Não trocar credenciais/modo com motor ativo ou ordem não resolvida.
+- Não trocar credenciais de uma conta com seu motor ativo; pendências permitem apenas renovação verificada da mesma conta/aplicativo/método. Vincular outra conta não troca a conta de operações existentes.
 - O caminho WebSocket oficial deve corresponder exatamente ao modo escolhido. Nunca deduzir o modo somente pelo prefixo do ID da conta.
 - Registrar e sincronizar a intenção no SQLite ANTES de enviar `buy`. Uma resposta perdida deve bloquear reenvio e sobreviver a reinícios.
-- Manter exclusão de instância e um único worker; não escalar horizontalmente este motor.
+- Manter exclusão de instância e um único worker ASGI; não escalar horizontalmente este motor.
 - Limites de risco, valores máximos, amostras/fechamento de velas e confirmação de início real são conferidos no backend.
 - Separar ordens, estatísticas, parâmetros e moeda entre contas. Não somar demo e real.
 - Gerenciamento de usuários, credenciais e parâmetros exige perfil `admin` no backend. `operator` controla o motor e altera apenas a própria senha. Preserve o último administrador ativo e revogue sessões ao alterar senha, perfil ou estado do acesso.
@@ -18,7 +18,7 @@ Leia `README.md`, `docs/ARQUITETURA.md` e `docs/VALIDACAO.md` antes de alterar e
 - Preservar `data/`, `app.key`, `.env` e banco em migrações/atualizações. Nunca versionar segredos ou backups.
 - Telegram é independente do motor. Falha de mensagem não deve reenviar uma compra.
 - Não chamar uma estratégia de lucrativa/comprovada sem dados verificáveis. Dados sintéticos dos testes não são evidência financeira.
-- Estratégias JSON são declarativas; estratégias Python usam exclusivamente o container sem credenciais `strategy-runner`, nunca `exec` no app. Leia também `app/strategy_examples/FORMATO_PYTHON.md`. Leia `app/strategy_examples/FORMATO_ESTRATEGIA.md` antes de alterar a gramática. Apenas admin gerencia `/strategies`; mudanças exigem motor parado e nenhuma pendência/avaliação. Preserve a associação explícita por par (até cinco), a versão imutável, o hash e metadados nas ordens antes de comprar. Scripts não podem alterar limites ou acessar credenciais.
+- Estratégias JSON são declarativas; estratégias Python usam exclusivamente o container sem credenciais `strategy-runner`, nunca `exec` no app. Leia também `app/strategy_examples/FORMATO_PYTHON.md`. Leia `app/strategy_examples/FORMATO_ESTRATEGIA.md` antes de alterar a gramática. Apenas admin gerencia `/strategies`; mudanças exigem motor parado e nenhuma pendência/avaliação. Preserve a associação explícita por par e conta (até 100 ativos por conta), a versão imutável, o hash e metadados nas ordens antes de comprar. Scripts não podem alterar limites ou acessar credenciais.
 - Ranking de horários é retrospectivo, com mínimo de amostra; não deve alterar o robô sozinho.
 
 ## Validação
@@ -33,7 +33,7 @@ bash -n deploy/start.sh deploy/prepare-aapanel.sh
 
 Teste migração do banco anterior, isolamento entre contas, autenticação, rejeições e respostas perdidas ao alterar essas áreas. Não publique mudanças sem descrever o que foi verificado e quais integrações continuam sem validação autenticada.
 
-- Uma compra incerta em qualquer par bloqueia todas as novas entradas. Meta/perda e contadores são por ciclo persistente de cada par; o motor usa `OperationCycles` e `capacity_reason`, sem meta diária global. `Novo ciclo` é administrativo, preserva histórico e exige confirmação real. Edição/reinício/meia-noite não liberam par encerrado. Orçamento individual reserva contratos abertos; máximo de um contrato por par e até cinco no total. Cooldown é por par. Perdas consecutivas seguem a ordem de liquidação. Não confundir instâncias de cálculo Python com workers de negociação: apenas o app pode comprar, com um único worker.
+- Uma compra incerta em qualquer par bloqueia todas as novas entradas. Meta/perda e contadores são por ciclo persistente de cada par; o motor usa `OperationCycles` e `capacity_reason`, sem meta diária global. `Novo ciclo` é administrativo, preserva histórico e exige confirmação real. Edição/reinício/meia-noite não liberam par encerrado. Orçamento individual reserva contratos abertos; máximo de um contrato por par e até cinco no total. Cooldown é por par. Perdas consecutivas seguem a ordem de liquidação. Não confundir instâncias de cálculo Python com workers de negociação: apenas o app pode comprar, com um único worker ASGI.
 
 ## Páginas
 
@@ -54,3 +54,15 @@ Calendário em `app/economic_calendar.py`: fonte pública semanal Forex Factory 
 O usuário autorizou retomar análises E entradas após recuperação e adicionar IA configurável. auto_resume é ativado por padrão nesta instalação e pode ser desligado no painel; o snapshot só existe em memória. Capturar somente pares antes ativos; conferir conta/modo/moeda, mesmo conjunto de parâmetros, ciclos financeiros e pendências. Parada manual, mudança de configuração/contexto, compra incerta e reinício cancelam a retomada. Gerações de parada invalidam um início em andamento. Contratos confirmados são consultados antes da retomada e nunca recomprados. Não elevar limites automaticamente para corrigir validação.
 
 IA usa AIAdvisor no app, sem executar código retornado e sem credenciais da Deriv no payload. Ela só sugere CALL/PUT/NONE, sob as mesmas guardas de proposta/compra. Salvar configuração não envia chamada. API key criptografada no banco, rotas admin, cota diária persistente de tentativas, timeout curto e nenhuma repetição automática. Modelo/orientação têm snapshot imutável em ai_versions, hash nas ordens. Não chamar IA em backtest offline. Falhas de IA pausam entradas sem retentativa paga automática. Nunca enviar ordens ou mensagens reais nos testes; usar adaptadores simulados.
+
+## Multicontas e UI (3.5 — prevalece sobre descrições anteriores)
+
+`app/fleet.py` gerencia motores independentes por conta Deriv, dentro do mesmo worker ASGI. O motor legado fica suspenso quando o centro multicontas é carregado. Nunca executar o legado e um filho para a mesma conta. Conta é imutável no cadastro do ativo; UI não chama troca global demo/real. `account_key` identifica a conta, e mutações ainda conferem modo/ID esperado. Conta real exige confirmação em cada início. Não abrir compras em testes.
+
+Migração é idempotente: `trading_accounts` guarda autorizações criptografadas; cada Journal usa namespace estável (provider/modo/ID), plano/capacidade/reconexão próprios. Copie o plano legado somente para a conta correspondente, apenas na ausência do namespace. Não copie planos para uma nova conta sem associação. Ciclos/ordens preservam IDs. Compras conhecidas de contas vinculadas não bloqueiam outras contas; qualquer compra incerta ou contrato sem conta vinculada bloqueia novas compras globalmente. Não somar moedas/demo/real em métricas. Não duplicar loops/credenciais durante renovações.
+
+100 ativos é limite de cadastro testado com adaptador simulado; não prometer throughput real ilimitado. Máximo de cinco contratos e exposição continuam por conta. Histórico no máximo uma vez por ativo/minuto. Limites preventivos atuais: 200 chamadas de dados e 70 de negociação por minuto, abaixo da referência Deriv consultada, sujeitos a mudança. Atrasos nunca ampliam a janela da entrada.
+
+Gemini é uma opção de API com cota gratuita; OpenAI continua opcional e com faturamento próprio. Sem fallback pago automático. Não reaproveitar chave de um provedor no outro. Prompt/modelo/provedor têm hash; mudar orientação ou desabilitar durante consulta invalida sua resposta antes da proposta. Salvar IA não exige parar o motor inteiro e não chama a API.
+
+`entry_rejections` registra recusas explícitas sanitizadas de proposta/compra; não é perda nem contrato executado. Erro de rede em buy continua uncertain. Não persistir/refletir mensagem bruta de provedor. UI compacta: cadastro em dialog, iniciar/pausar por linha, ações adicionais no menu, ajustes avançados recolhidos. Teste navegador em `tests/check_ui.cjs` com API interceptada, sem rede externa, e preserve verificações financeiras Python.

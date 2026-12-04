@@ -1,6 +1,6 @@
 # Estratégias Python BINA v1
 
-Arquivo base: **`app/strategy_examples/estrategia_base.py`**. Na Biblioteca de estratégias, baixe **Modelo Python**, adapte o algoritmo e envie o `.py`. Depois, em **Operações**, associe a versão a um dos cinco pares. Não existe estratégia padrão por modo.
+Arquivo base: **`app/strategy_examples/estrategia_base.py`**. Na Biblioteca de estratégias, baixe **Modelo Python**, adapte o algoritmo e envie o `.py`. Depois, em **Operações**, associe a versão a um dos até 100 ativos por conta. Não existe estratégia padrão por modo.
 
 Python permite implementar outros indicadores e algoritmos: Bollinger, MACD, padrões de velas, regras estatísticas e outras funções calculáveis a partir do histórico fornecido. O formato JSON continua disponível para regras declarativas simples. Arquivos Pine Script, MQL, Lua, XML da Deriv, projetos de outras plataformas e estratégias pagas com interfaces diferentes precisam ser adaptados; não são executados automaticamente pelo upload.
 
@@ -48,7 +48,7 @@ A validação de upload confere sintaxe e contrato; não executa o algoritmo nem
 
 A avaliação Python aceita CSV de 200 a 2.000 velas contínuas, com janela de dados suficiente para o script, e até 30 segundos de avaliação (mais o encerramento da chamada em andamento). Cada decisão roda isolada e recebe somente o passado. Avaliações maiores ou algoritmos que excedem os limites precisam ser simplificados ou testados fora do robô. O cálculo é aproximado, não reproduz latência/pagamento variável/notícias/limites do ciclo e não comprova rentabilidade.
 
-A capacidade global inclui a soma de entradas abertas nos cinco pares; metas e perda máxima são individuais por ciclo de cada par. Uma compra incerta em qualquer par bloqueia todas as novas entradas. Um script não pode contornar confirmação real, orçamento, saldo, pagamento mínimo ou registro durável da ordem. O robô reinicia parado.
+A capacidade global inclui a soma de entradas abertas nos pares da conta; metas e perda máxima são individuais por ciclo de cada par. Uma compra incerta em qualquer par bloqueia todas as novas entradas. Um script não pode contornar confirmação real, orçamento, saldo, pagamento mínimo ou registro durável da ordem. O robô reinicia parado.
 
 ## Para IAs
 

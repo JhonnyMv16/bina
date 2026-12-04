@@ -1,5 +1,6 @@
 """Deriv NEW API. Exact endpoint mode must match the operator selection."""
 import asyncio
+from collections import deque
 import json
 import re
 import time
@@ -44,6 +45,7 @@ class Deriv:
         self.mode=mode
         self.lock = asyncio.Lock()
         self.req_id = 0
+        self.request_windows={"data":deque(),"trade":deque()}
         self.currency = ''
         self.balance_value = None
 
@@ -57,7 +59,7 @@ class Deriv:
 
     def check_authorization(self):
         if self.auth_expired:
-            raise BrokerError('Autorização OAuth expirada. Abra Contas Deriv e autorize novamente. Novas compras bloqueadas.')
+            raise BrokerError('Autorização OAuth expirada. Abra Multicontas e autorize novamente. Novas compras bloqueadas.')
 
     async def open(self):
         await self.close()
@@ -71,7 +73,7 @@ class Deriv:
                 r = await client.post(f'{REST}/trading/v1/options/accounts/{self.account}/otp', headers=headers)
                 if r.status_code != 200:
                     if self.auth_type=='oauth' and r.status_code==401:
-                        raise BrokerError('Autorização OAuth recusada ou expirada. Autorize novamente em Contas Deriv.')
+                        raise BrokerError('Autorização OAuth recusada ou expirada. Autorize novamente em Multicontas.')
                     detail=' Em conta real, confira também se o produto de opções está habilitado na Deriv e autorizado para seu cadastro.' if self.mode=='real' else ''
                     raise BrokerError(f'Autenticação da conta {self.mode} recusada pela Deriv (HTTP {r.status_code}). Confira a autorização e a conta selecionada no painel.'+detail)
                 url = account_url(r.json()['data']['url'],self.mode)
@@ -100,6 +102,12 @@ class Deriv:
             return await self._request(self.ws, payload)
 
     async def _request(self, ws, payload):
+        bucket='trade' if any(k in payload for k in ('proposal','proposal_open_contract','buy','sell')) else 'data'
+        window=self.request_windows[bucket];now=time.monotonic()
+        while window and window[0]<=now-60:window.popleft()
+        if len(window)>=(70 if bucket=='trade' else 200):
+            raise BrokerError('Limite preventivo de chamadas da API atingido. Reduza análises/consultas desta conta e aguarde um minuto; nenhuma solicitação reenviada.')
+        window.append(now)
         self.req_id += 1
         rid = self.req_id
         await ws.send(json.dumps({**payload, 'req_id': rid}))
@@ -114,7 +122,14 @@ class Deriv:
                     operation=next((key for key in ('ticks_history','active_symbols','contracts_for','time','balance','proposal','buy','proposal_open_contract') if key in payload),'solicitação')
                     symbol=payload.get('ticks_history') or payload.get('underlying_symbol') or payload.get('contracts_for')
                     context=' ('+symbol+')' if isinstance(symbol,str) and re.fullmatch(r'\w{2,30}',symbol) else ''
-                    raise BrokerRequestError(f'Deriv recusou {operation}{context}: {safe}.')
+                    help_text={'InsufficientBalance':'Saldo insuficiente na conta. Reduza a entrada ou confira o saldo.',
+                        'MarketIsClosed':'Mercado fechado. Aguarde a abertura.',
+                        'ContractBuyValidationError':'Confira vencimento, valor e disponibilidade do contrato para esta conta.',
+                        'InvalidContractProposal':'Cotação expirada ou indisponível. Aguarde um novo sinal.',
+                        'RateLimit':'Limite da API atingido. Reduza a quantidade de consultas e aguarde.',
+                        'AuthorizationRequired':'Renove a autorização em Multicontas.',
+                        'InvalidToken':'Renove a autorização em Multicontas.'}.get(safe,'Confira ativo, vencimento e permissões do produto na conta Deriv.')
+                    raise BrokerRequestError(f'Deriv recusou {operation}{context}: {safe}. '+help_text)
                 return data
 
     async def balance(self):

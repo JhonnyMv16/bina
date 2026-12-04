@@ -1,6 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const pathname=window.location.pathname;
+let fleet={accounts:[],max_assets:100},viewKey='';
+try{viewKey=localStorage.getItem('bina.viewAccount')||''}catch{}
 let loaded=false,busy=false,refreshing=false,state=null,profile=null,strategyCatalog=null;
 const form=$('limitsForm');
 let limitsMode=null,limitsAccount='';
@@ -10,6 +12,7 @@ function toast(message){$('toast').textContent=message;$('toast').hidden=false;s
 async function api(path,method='GET',body){
  const headers={'X-Robot-Request':'1'};
  if(body&&!(body instanceof FormData))headers['Content-Type']='application/json';
+ if(viewKey&&!path.includes('account_key=')&&['status','analytics','orders','export','limits','backtest','report'].includes(path.split('?')[0]))path+=(path.includes('?')?'&':'?')+'account_key='+viewKey;
  const r=await fetch('/api/'+path,{method,headers,body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
  if(r.status===401){window.location.assign('/login');throw Error('Sessão encerrada.')}
  const d=await r.json();if(!r.ok){const error=Error(typeof d.detail==='string'?d.detail:'Confira os campos informados.');error.fields=d.field_errors||[];throw error}return d;
@@ -53,9 +56,6 @@ function renderAnalytics(a){
 function renderStatus(s){
  if($('derivAuthNotice'))$('derivAuthNotice').hidden=!s.auth_expired;
  const modeChanged=state&&state.mode!==s.mode;if(modeChanged)loaded=false;state=s;
- $('mode').value=s.mode;$('modeBadge').textContent=s.mode==='real'?'CONTA REAL':'DEMONSTRAÇÃO';$('modeBadge').classList.toggle('real',s.mode==='real');$('sideMode').textContent=s.mode==='real'?'Conta real':'Conta de demonstração';
- $('mode').disabled=busy||s.unresolved>0||s.evaluating;
- if($('accountModeHint'))$('accountModeHint').textContent=s.unresolved>0?'Troca de conta bloqueada até liquidar/conferir os contratos abertos.':s.running?'Ao trocar de conta, você deverá confirmar a parada das análises atuais.':s.available_modes&&!s.available_modes.real?'Conta real ainda não vinculada ao BINA. Autorize no OAuth e selecione uma conta real retornada pela Deriv.':'Demo e real têm contas, limites e histórico separados.';
  if($('balance')){$('balance').textContent=money(s.balance);$('currency').textContent=s.currency?`${s.currency} · ${s.account}`:'Moeda ainda não consultada'}
  if($('balanceAge'))$('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
  const locked=s.running||s.evaluating||s.unresolved>0;
@@ -66,42 +66,44 @@ function renderStatus(s){
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
  renderOperationalUI(s);report(s.report);
 }
+async function loadFleet(){
+ fleet=await api('fleet');
+ if(!fleet.accounts.some(c=>c.key===viewKey))viewKey=(fleet.accounts.find(c=>c.mode==='demo')||fleet.accounts[0])?.key||'';
+ const select=$('viewAccount');
+ if(select){const signature=JSON.stringify(fleet.accounts.map(c=>[c.key,c.currency]));if(select.dataset.signature!==signature){select.replaceChildren();for(const c of fleet.accounts)select.append(new Option(accountLabel(c),c.key));if(!fleet.accounts.length)select.append(new Option('Nenhuma conta vinculada',''));select.dataset.signature=signature}select.value=viewKey;}
+ for(const a of document.querySelectorAll('a[data-account-export]'))a.href='/api/export'+(viewKey?'?account_key='+viewKey:'');
+}
 async function refresh(){
  if(refreshing)return;refreshing=true;
- try{const s=await api('status');renderStatus(s);if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'))}catch(e){toast(e.message)}finally{refreshing=false}
+ try{await loadFleet();const s=pathname==='/market'||!fleet.accounts.length?await api('status'):fleet.accounts.find(c=>c.key===viewKey);renderStatus(s);
+  if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}
+  if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'));
+ }catch(e){toast(e.message)}finally{refreshing=false}
 }
+$('viewAccount')?.addEventListener('change',async e=>{viewKey=e.target.value;loaded=false;try{localStorage.setItem('bina.viewAccount',viewKey)}catch{}await refresh()});
 async function action(name){
  if(busy)return;
  if(name==='start'&&state?.mode==='real'&&!window.confirm(`Iniciar operações com DINHEIRO REAL? Pares: ${state.operations.filter(a=>a.enabled&&!a.cycle.stopped).map(a=>a.symbol+' ('+money(a.stake)+')').join(', ')}. Máximo simultâneo: ${state.config.max_open_trades} contratos e ${money(state.config.max_open_stake)} ${state.currency}. Metas e perdas individuais: ${state.operations.filter(a=>a.enabled&&!a.cycle.stopped).map(a=>a.symbol+' meta '+money(a.profit_target)+' / perda '+money(a.max_loss)).join('; ')}. A estratégia é experimental.`))return;
  busy=true;try{await api(name,'POST',name==='start'?{confirm_real:state?.mode==='real'}:undefined);toast(name==='start'?'Robô iniciado.':name==='stop'?'Novas entradas interrompidas.':'Conta conectada.')}catch(e){toast(e.message)}finally{busy=false;await refresh()}
 }
 for(const name of ['connect','start','stop'])$(name)?.addEventListener('click',()=>action(name));
-$('mode')?.addEventListener('change',async e=>{
- if(state?.available_modes&&!state.available_modes[e.target.value]){toast('Esta conta ainda não foi vinculada ao BINA. Abra Contas Deriv e selecione uma conta real/demo retornada pelo OAuth.');e.target.value=state.mode;return}
- if(operationsDirty&&!window.confirm('Descartar alterações não salvas dos pares para trocar a conta?')){e.target.value=state.mode;return}
- try{
-  if(state?.running){if(!window.confirm('Parar as análises atuais para trocar de conta? Nenhuma análise será iniciada na outra conta automaticamente.')){e.target.value=state.mode;return}await api('stop','POST')}
-  await api('mode','POST',{mode:e.target.value});loaded=false;operationsDirty=false;if($('assetsEditor'))await loadOperationEditor();await refresh()
- }catch(err){toast(err.message);if(state)$('mode').value=state.mode;await refresh()}
-});
 $('period')?.addEventListener('change',refresh);
 form?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('limitsError',form);const data={};for(const el of form.elements){if(!el.name)continue;data[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value}try{await api('limits?mode='+limitsMode+'&account='+encodeURIComponent(limitsAccount),'PUT',data);toast('Limites salvos.');await refresh()}catch(err){showFormError('limitsError',err,form)}});
 $('backtest')?.addEventListener('submit',async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;const body=new FormData(e.target);body.set('payout',Number(body.get('payout'))/100);try{report(await api('backtest','POST',body));toast('Avaliação concluída. É uma aproximação histórica.')}catch(err){toast(err.message)}finally{button.disabled=false}});
 for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']])$(id)?.addEventListener('submit',async e=>{e.preventDefault();try{await api('accounts/'+mode,'PUT',Object.fromEntries(new FormData(e.target)));e.target.elements.token.value='';await loadAccounts();toast('Conta salva. O robô permanece parado.');await refresh()}catch(err){toast(err.message)}});
 async function loadAccounts(){
- const accounts=await api('accounts');$('savedDerivAccounts').replaceChildren();
- for(const[mode,id]of [['demo','accountDemo'],['real','accountReal']]){
-  const f=$(id),c=accounts[mode],oauth=c.auth_type==='oauth';
-  f.elements.app_id.value=oauth?'':c.app_id||'';f.elements.account_id.value=c.account_id||'';
-  $(mode+'Token').textContent=oauth?'Conta vinculada por OAuth. Renove pelo botão OAuth acima.':c.token_configured?'PAT salvo e oculto. Deixe vazio para preservar.':'Nenhum PAT cadastrado.';
-  const box=document.createElement('article'),title=document.createElement('strong'),info=document.createElement('p');
-  title.textContent=mode==='demo'?'Demonstração':'Conta real';
-  info.textContent=c.token_configured?`${c.account_id} · ${c.currency||'moeda a consultar'} · ${oauth?'OAuth 2.0':'Token PAT'}`:'Nenhuma conta vinculada.';
-  box.append(title,info);
-  if(oauth){const expiry=document.createElement('p');expiry.textContent=!c.expires_at||c.expires_at*1000<=Date.now()?'Autorização expirada. Autorize novamente.':'Autorização válida até '+date(c.expires_at);box.append(expiry)}
-  $('savedDerivAccounts').append(box);
+ await loadFleet();const host=$('savedDerivAccounts');host.replaceChildren();
+ for(const c of fleet.accounts){
+  const box=document.createElement('article');box.className='account-row';const icon=document.createElement('span');icon.className='provider-avatar';icon.textContent='D';
+  const content=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('p'),expiry=document.createElement('small');title.textContent='Deriv · '+c.account;info.textContent=(c.mode==='real'?'Conta real':'Demonstração')+' · '+(c.currency||'Moeda a consultar')+' · '+(c.auth_type==='oauth'?'OAuth 2.0':'PAT');
+  expiry.textContent=c.auth_expired?'Autorização expirada. Conecte novamente.':c.connected?'Conexão verificada':c.auth_type==='oauth'?'Autorizada até '+date(c.auth_expires_at):'Credencial salva';content.append(title,info,expiry);
+  const verify=document.createElement('button');verify.type='button';verify.className='secondary compact';verify.textContent='Verificar';verify.addEventListener('click',async()=>{verify.disabled=true;try{const r=await api('fleet/'+c.key+'/check','POST');expiry.textContent=r.message;toast(r.message)}catch(err){expiry.textContent=err.message;expiry.className='negative';toast(err.message)}finally{verify.disabled=false}});
+  const status=document.createElement('span');status.className='pill '+(c.mode==='real'?'status-warning':'');status.textContent=c.mode==='real'?'Real':'Demo';box.append(icon,content,status,verify);host.append(box);
  }
+ if(!fleet.accounts.length){const p=document.createElement('p');p.className='empty';p.textContent='Nenhuma conta vinculada. Use Conectar conta para começar.';host.append(p)}
 }
+$('showAccountLink')?.addEventListener('click',()=>$('accountDialog').showModal());
+$('closeAccountLink')?.addEventListener('click',()=>$('accountDialog').close());
 function renderDerivLink(data){
  $('linkResults').hidden=!data.message&&!data.accounts.length;$('linkMessage').textContent=data.message||'';
  $('derivAccountChoices').replaceChildren();
@@ -123,12 +125,12 @@ async function loadDerivLink(){
  const callback=window.location.origin+'/deriv/callback';
  f.elements.client_id.value=data.config.client_id||'';f.elements.redirect_uri.value=data.config.redirect_uri||callback;
  $('oauthCallbackHint').textContent='Cadastre exatamente esta URL: '+callback;
- $('oauthAuthorize').disabled=!data.config.client_id;renderDerivLink(data);
+ $('oauthAuthorize').disabled=!data.config.client_id;$('oauthSetup').open=!data.config.client_id;$('oauthSetupState').textContent=data.config.client_id?'Aplicativo configurado. Sua senha é informada apenas na Deriv.':'Antes de continuar, configure o aplicativo OAuth abaixo.';renderDerivLink(data);
  if(window.location.search?.includes('deriv=failed'))toast(data.message||'Autorização não concluída ou expirada. Tente novamente no mesmo navegador.');
 }
 $('patLinkForm')?.addEventListener('submit',async e=>{
  e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;
- try{renderDerivLink(await api('deriv/pat','POST',Object.fromEntries(new FormData(e.target))));e.target.elements.token.value=''}catch(err){toast(err.message)}finally{button.disabled=false}
+ try{renderDerivLink(await api('deriv/pat','POST',Object.fromEntries(new FormData(e.target))));e.target.elements.token.value='';$('accountDialog').close()}catch(err){toast(err.message)}finally{button.disabled=false}
 });
 $('oauthConfigForm')?.addEventListener('submit',async e=>{
  e.preventDefault();try{await api('deriv/oauth','PUT',Object.fromEntries(new FormData(e.target)));await loadDerivLink();toast('OAuth configurado. Clique em Conectar com a Deriv para autorizar.')}catch(err){toast(err.message)}
@@ -158,6 +160,7 @@ async function initialize(){
   for(const el of document.querySelectorAll('[data-admin]'))el.hidden=!isAdmin;
   if($('operationsPermission'))$('operationsPermission').hidden=isAdmin;
   if($('limitsPermission'))$('limitsPermission').hidden=isAdmin;
+  await loadFleet();
   if(pathname==='/ai'&&isAdmin)await loadAI();
   if(pathname==='/settings'&&isAdmin){await loadAccounts();await loadDerivLink()}
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
@@ -231,5 +234,7 @@ async function sendStrategy(validate){
 }
 $('strategyUpload')?.addEventListener('submit',e=>{e.preventDefault();sendStrategy(false)});
 $('validateStrategy')?.addEventListener('click',()=>sendStrategy(true));
-async function loadAI(){const c=await api('ai');for(const f of $('aiForm').elements){if(!f.name||f.name==='api_key')continue;if(f.type==='checkbox')f.checked=!!c[f.name];else f.value=c[f.name]??''}$('aiKeyState').textContent=c.key_configured?'Chave salva e oculta.':'Nenhuma chave cadastrada.';$('aiStatus').textContent=c.last_error||c.calls_today+' / '+c.max_calls_day+' chamadas realizadas hoje. Nenhuma consulta é enviada ao abrir esta página.';}
+function aiProviderNote(){const google=$('aiProvider').value==='gemini';$('aiProviderNote').textContent=google?'Gemini oferece cota gratuita em projetos elegíveis. Para usar sem cobrança, gere a chave em um projeto sem faturamento no Google AI Studio. A cota pode acabar; o BINA pausa e não troca para um provedor pago. Dados da cota gratuita podem ser usados pelo Google para melhorar produtos.':'A API OpenAI é cobrada separadamente do ChatGPT, conforme seu plano/créditos de API. O BINA não inclui uma assinatura de IA.';}
+$('aiProvider')?.addEventListener('change',()=>{const google=$('aiProvider').value==='gemini';$('aiForm').elements.model.value=google?'gemini-2.5-flash-lite':'gpt-6.2-sol';$('aiForm').elements.api_key.value='';$('aiKeyState').textContent='Informe a chave deste provedor, ou deixe vazio se já a cadastrou anteriormente.';aiProviderNote()});
+async function loadAI(){const c=await api('ai');for(const f of $('aiForm').elements){if(!f.name||f.name==='api_key')continue;if(f.type==='checkbox')f.checked=!!c[f.name];else f.value=c[f.name]??''}$('aiKeyState').textContent=c.key_configured?'Chave salva e oculta.':'Nenhuma chave cadastrada.';$('aiStatus').textContent=c.last_error||c.calls_today+' / '+c.max_calls_day+' chamadas realizadas hoje. Nenhuma consulta é enviada ao abrir esta página.';aiProviderNote();}
 $('aiForm')?.addEventListener('submit',async e=>{e.preventDefault();clearFormError('aiError',e.target);const data={};for(const f of e.target.elements)if(f.name)data[f.name]=f.type==='checkbox'?f.checked:f.type==='number'?Number(f.value):f.value;try{await api('ai','PUT',data);e.target.elements.api_key.value='';await loadAI();toast('Configuração da IA salva. Escolha a estratégia no par em Operações.')}catch(err){showFormError('aiError',err,e.target)}});

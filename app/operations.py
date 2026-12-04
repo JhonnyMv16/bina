@@ -1,9 +1,11 @@
-"""Explicit assignments and cycle limits for five pairs; shared account capacity."""
+"""Explicit assignments and cycle limits for account-scoped pairs; shared account capacity."""
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from pydantic_core import PydanticCustomError
 from .validation import CapacityConflict
 from .core import Settings
 from .strategies import BUILTIN
+
+MAX_ASSETS=100
 
 class AssetOperation(BaseModel):
     model_config=ConfigDict(extra='forbid',allow_inf_nan=False)
@@ -36,7 +38,7 @@ class AssetOperation(BaseModel):
 
 class OperationPlan(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    assets:list[AssetOperation]=Field(max_length=5)
+    assets:list[AssetOperation]=Field(max_length=MAX_ASSETS)
     @model_validator(mode='after')
     def unique(self):
         symbols=[a.symbol.casefold() for a in self.assets]
@@ -51,6 +53,10 @@ class LimitsInput(BaseModel):
 class OperationStore:
     def __init__(self,journal,strategies):
         self.journal=journal;self.strategies=strategies
+        if journal.namespace:
+            for mode in ("demo","real"):
+                if journal.integration("operations_"+mode) is None:journal.save_integration("operations_"+mode,[])
+            return
         for mode in ('demo','real'):
             existing=journal.integration('operations_'+mode)
             row=journal.db.execute('SELECT value FROM config WHERE id=?',(1 if mode=='demo' else 2,)).fetchone()

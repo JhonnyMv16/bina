@@ -91,6 +91,9 @@ def day_start(now: float) -> float:
 
 class Journal:
     def __init__(self, path: str):
+        self.path = path
+        self.namespace = None
+        self.isolated = False
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript('''
@@ -121,13 +124,25 @@ class Journal:
         self.account = None
         self.mode = 'demo'
         self.currency = ''
+        self.db.execute("CREATE TABLE IF NOT EXISTS entry_rejections(id INTEGER PRIMARY KEY,account TEXT NOT NULL,mode TEXT NOT NULL,currency TEXT NOT NULL,symbol TEXT NOT NULL,candle INTEGER NOT NULL,direction TEXT NOT NULL,stake REAL NOT NULL,stage TEXT NOT NULL,reason TEXT NOT NULL,created REAL NOT NULL,UNIQUE(account,mode,symbol,candle,stage))")
         self.db.commit()
 
+    def reject_entry(self,asset,candle,direction,stage,reason):
+        self.db.execute("INSERT OR IGNORE INTO entry_rejections(account,mode,currency,symbol,candle,direction,stake,stage,reason,created) VALUES(?,?,?,?,?,?,?,?,?,?)",(self.account,self.mode,self.currency,asset.symbol,candle,direction,asset.stake,stage,reason[:500],time.time()))
+        self.db.commit()
+
+    def rejections(self,limit=50):
+        return [dict(r) for r in self.db.execute("SELECT * FROM entry_rejections WHERE account=? AND mode=? ORDER BY id DESC LIMIT ?",(self.account,self.mode,limit))]
+
     def config(self) -> Settings:
+        if self.namespace:
+            return Settings.model_validate(self.integration("account_config",{}))
         row = self.db.execute('SELECT value FROM config WHERE id=?',(2 if self.mode == 'real' else 1,)).fetchone()
         return Settings.model_validate_json(row['value']) if row else Settings()
 
     def save_config(self, config: Settings):
+        if self.namespace:
+            self.save_integration("account_config",config.model_dump());return
         self.db.execute('INSERT OR REPLACE INTO config VALUES(?,?)', (2 if self.mode == 'real' else 1,config.model_dump_json()))
         self.db.commit()
 
@@ -136,7 +151,15 @@ class Journal:
         self.db.execute('DELETE FROM logs WHERE id < (SELECT COALESCE(MAX(id),0)-1000 FROM logs)')
         self.db.commit()
 
+    def uncertain_any(self):
+        if self.isolated:
+            linked={(c['account_id'],c['mode']) for c in self.integration('trading_accounts',{}).values()}
+            if any((r['account'],r['mode']) not in linked for r in self.db.execute("SELECT account,mode FROM orders WHERE status IN ('pending','open','uncertain')")):return True
+        return bool(self.db.execute("SELECT 1 FROM orders WHERE status IN ('pending','uncertain') OR (status='open' AND contract_id IS NULL) LIMIT 1").fetchone())
+
     def unresolved(self):
+        if self.isolated:
+            return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') AND account=? AND mode=? ORDER BY id",(self.account,self.mode))]
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
     def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0):
@@ -178,10 +201,14 @@ class Journal:
         return ' AND account=? AND mode=?', (self.account,self.mode)
 
     def integration(self, name, default=None):
+        if self.namespace and (name in ("account_config","reconnection") or name.startswith("operations_") or name.startswith("strategy_")):
+            name=self.namespace+":"+name
         row=self.db.execute('SELECT value FROM integrations WHERE name=?',(name,)).fetchone()
         return json.loads(row['value']) if row else default
 
     def save_integration(self,name,value):
+        if self.namespace and (name in ("account_config","reconnection") or name.startswith("operations_") or name.startswith("strategy_")):
+            name=self.namespace+":"+name
         self.db.execute('INSERT OR REPLACE INTO integrations VALUES(?,?)',(name,json.dumps(value)))
         self.db.commit()
 
@@ -190,7 +217,7 @@ class Journal:
         current=[r for r in rows if (self.account is None or r['account']==self.account) and r['mode']==self.mode and (not self.currency or not r['currency'] or r['currency']==self.currency)]
         mixed=len({r['currency'] for r in current if r['currency']})>1
         return dict(count=len(current),stake=0 if mixed else round(sum(r['stake'] for r in current),6),foreign=len(current)!=len(rows) or mixed,
-                    uncertain=len(current)!=len(rows) or mixed or any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows))
+                    uncertain=self.uncertain_any() or len(current)!=len(rows) or mixed or any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows))
     def limit_reason(self,config,now=None):
         m=self.metrics(now)
         if m['gross_loss']>=config.daily_loss_limit-1e-9:return 'Limite diário de perdas atingido.'
@@ -199,6 +226,7 @@ class Journal:
         if m['consecutive_losses']>=config.max_consecutive_losses:return 'Limite de perdas consecutivas atingido.'
         return None
     def capacity_reason(self,config):
+        if self.uncertain_any():return "Existe compra sem confirmação. Todas as novas entradas estão bloqueadas."
         rows=self.unresolved()
         if any(r['status'] in ('pending','uncertain') or not r['contract_id'] for r in rows):return 'Existe compra sem confirmação. Todas as novas entradas estão bloqueadas.'
         if any((self.account is not None and r['account']!=self.account) or r['mode']!=self.mode or (self.currency and r['currency'] and r['currency']!=self.currency) for r in rows):return 'Há operação de outra conta, modo ou moeda aguardando conferência.'
