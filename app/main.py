@@ -139,7 +139,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.9.2'}
+async def health():return {'ok':True,'version':'3.9.3'}
 
 
 @app.get('/login')
@@ -240,7 +240,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.9.2',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.9.3',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -809,6 +809,26 @@ async def consensus_create(data:ConsensusInput,user=Depends(administrator)):
     return item
 
 
+@app.put('/api/consensus/{strategy_id}')
+async def consensus_edit(strategy_id:str,data:ConsensusInput,expected_sha256:str=Query(...,pattern=r'^[a-f0-9]{64}$'),user=Depends(administrator)):
+    root=app.state.engine
+    async with root.gate:
+        current=root.strategies.get(strategy_id)
+        if not isinstance(current,ConsensusStrategy):raise ValueError('Escolha um consenso.')
+        if current.sha!=expected_sha256:raise ValueError('Perfil alterado em outra sessão. Reabra o editor.')
+        affected=[]
+        for engine in [root,*app.state.fleet.engines.values()]:
+            targets=[a.symbol for a in engine.operations.get() if a.strategy_id==strategy_id]
+            if targets and (engine.evaluating or (engine is not root and engine.gate.locked())):raise ValueError('Aguarde a avaliação/início da conta que usa este consenso.')
+            if any(engine.is_active(symbol) or (engine.resume_plan and symbol in engine.resume_plan['assets']) for symbol in targets):raise ValueError('Pause os pares que usam este consenso antes de editar. Os demais podem continuar.')
+            if engine.journal.db.execute("SELECT 1 FROM orders WHERE strategy_id=? AND status IN ('pending','open','uncertain') LIMIT 1",(strategy_id,)).fetchone():raise ValueError('Aguarde a liquidação/conferência dos contratos deste consenso.')
+            affected.extend((engine,symbol) for symbol in targets)
+        item=root.strategies.edit_consensus(strategy_id,data)
+        for engine,symbol in affected:engine.analysis.pop(symbol,None)
+        root.journal.log('Consenso '+item['name']+' editado por '+user['username']+'; perfil e vínculos preservados. Revisão anterior arquivada.')
+    return item
+
+
 @app.get('/api/consensus/{strategy_id}',dependencies=[Depends(administrator)])
 async def consensus_profile(strategy_id:str):
     strategy=app.state.engine.strategies.get(strategy_id)
@@ -820,7 +840,7 @@ async def consensus_profile(strategy_id:str):
 async def consensus_statistics(strategy_id:str,account_key:str=Query(...,min_length=1,max_length=64)):
     e=app.state.fleet.resolve(account_key);strategy=e.strategies.get(strategy_id)
     if not isinstance(strategy,ConsensusStrategy):raise ValueError('Escolha um perfil de consenso.')
-    return rule_statistics(e.journal,strategy_id,strategy.config.confidence_decay)
+    return rule_statistics(e.journal,strategy_id,strategy.config.confidence_decay,sha256=strategy.sha)
 
 
 @app.put('/api/strategies/selection/{mode}',dependencies=[Depends(administrator)])
@@ -876,7 +896,7 @@ async def clear_history(account_key:str=Query('',max_length=64),symbol:str|None=
     journal=app.state.fleet.resolve(account_key).journal
     count=journal.clear_visible_history(symbol)
     journal.log('Histórico exibido limpo'+(' de '+symbol if symbol else '')+'; registros financeiros e limites preservados.')
-    return {'ok':True,'cleared':count}
+    return {'ok':True,'cleared':count,'history':journal.visible_pair_history(symbol) if symbol else None}
 
 
 @app.get('/api/history',dependencies=[Depends(authenticated)])

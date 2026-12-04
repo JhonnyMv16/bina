@@ -5,6 +5,7 @@ import json
 import math
 import re
 import time
+import secrets
 from .core import ema
 from .market_data import DataSpec,TIMEFRAMES
 from .python_strategy import PythonStrategy
@@ -147,7 +148,22 @@ class StrategyStore:
         self.db.execute('CREATE TABLE IF NOT EXISTS strategies(id TEXT PRIMARY KEY,source TEXT NOT NULL,sha256 TEXT NOT NULL UNIQUE,created REAL NOT NULL)')
         columns={r['name'] for r in self.db.execute('PRAGMA table_info(strategies)')}
         if 'kind' not in columns:self.db.execute("ALTER TABLE strategies ADD COLUMN kind TEXT NOT NULL DEFAULT 'json'")
+        self.db.execute('CREATE TABLE IF NOT EXISTS strategy_revisions(strategy_id TEXT NOT NULL,sha256 TEXT NOT NULL,source TEXT NOT NULL,archived REAL NOT NULL,PRIMARY KEY(strategy_id,sha256))')
         self.db.commit()
+
+    def edit_consensus(self,identifier,config):
+        old=self.get(identifier)
+        if not isinstance(old,ConsensusStrategy):raise ValueError('Escolha um consenso.')
+        new=ConsensusStrategy(config)
+        if new.sha==old.sha:return self.metadata(identifier,self.journal.config())
+        for row in self.db.execute('SELECT id FROM strategies WHERE id<>?',(identifier,)).fetchall():
+            other=self.get(row['id'])
+            if other.sha==new.sha or (other.source['name'].casefold()==new.source['name'].casefold() and other.source['version']==new.source['version']):raise ValueError('Outro perfil já usa essa configuração ou nome/versão.')
+        try:
+            self.db.execute('INSERT OR IGNORE INTO strategy_revisions(strategy_id,sha256,source,archived) VALUES(?,?,?,?)',(identifier,old.sha,old.text,time.time()))
+            self.db.execute('UPDATE strategies SET source=?,sha256=? WHERE id=?',(new.text,new.sha,identifier));self.db.commit()
+        except Exception:self.db.rollback();raise
+        return self.metadata(identifier,self.journal.config())
 
     def selected(self,mode=None):
         return self.journal.integration('strategy_'+(mode or self.journal.mode),BUILTIN)
@@ -181,6 +197,7 @@ class StrategyStore:
                 raise ValueError('Esse nome e versão já existem. Incremente a versão ao alterar regras.')
         if self.db.execute('SELECT COUNT(*) FROM strategies').fetchone()[0]>=100:raise ValueError('Limite de 100 scripts. Remova uma versão sem uso antes de cadastrar outra.')
         identifier='script:'+strategy.sha[:24]
+        if self.db.execute('SELECT 1 FROM strategies WHERE id=?',(identifier,)).fetchone():identifier+=':'+secrets.token_hex(6)
         self.db.execute('INSERT INTO strategies(id,source,sha256,created,kind) VALUES(?,?,?,?,?)',(identifier,strategy.text,strategy.sha,time.time(),kind));self.db.commit()
         return self.metadata(identifier,self.journal.config())
 

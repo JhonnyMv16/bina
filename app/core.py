@@ -134,6 +134,7 @@ class Journal:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_pending_scope ON orders(status,account,mode)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_history_scope ON orders(account,mode,created)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS orders_pair_scope ON orders(account,mode,symbol,id)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_account_results ON orders(account,mode,status,settled,id)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_cycle_scope ON orders(cycle_id,account,mode,symbol,settled,id)')
         # Existing saved configurations keep their previous single-position exposure.
@@ -291,6 +292,16 @@ class Journal:
         before=self.db.total_changes
         self.db.execute('INSERT OR IGNORE INTO history_hidden(order_id) SELECT id FROM orders'+where,values);self.db.commit()
         return self.db.total_changes-before
+
+    def visible_pair_history(self,symbol):
+        scope,params=self.scope()
+        cleared=bool(self.db.execute('SELECT 1 FROM orders JOIN history_hidden h ON h.order_id=orders.id WHERE symbol=?'+scope+' LIMIT 1',(symbol,*params)).fetchone())
+        if self.currency:scope+=' AND currency=?';params=(*params,self.currency)
+        row=self.db.execute("""SELECT COALESCE(SUM(CASE WHEN status='settled' THEN profit ELSE 0 END),0) pnl,
+          COALESCE(SUM(status<>'rejected'),0) trades,COALESCE(SUM(status='settled' AND profit>0),0) wins,
+          COALESCE(SUM(status='settled' AND profit<0),0) losses,COALESCE(SUM(status='settled' AND profit=0),0) ties
+          FROM orders WHERE symbol=?"""+scope+" AND NOT EXISTS(SELECT 1 FROM history_hidden h WHERE h.order_id=orders.id)",(symbol,*params)).fetchone()
+        return dict(cleared=cleared,**dict(row))
 
     def analytics(self, days=30, now=None):
         now=time.time() if now is None else now

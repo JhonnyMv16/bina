@@ -115,3 +115,6 @@ CRT M1: leia docs/CRT.md. Dois scripts Python versionados são registrados uma �
 
 ## 3.9.2
 Remover uma versão sem referências é permitido com outras análises ativas; backend confere usos antes da exclusão. Versões usadas continuam bloqueadas. history_hidden limpa somente a apresentação de ordens settled/rejected por conta/par; nunca excluir orders, consensus_votes, ciclos, metas ou pendências para limpar tela. Estatísticas/exportação preservam o livro financeiro. Telegram analysis_started tem preferência independente de connection.
+
+## 3.9.3 — prevalece sobre edição anterior de consenso
+Leia docs/CORRECOES_3_9_3.md. O usuário pediu edição efetiva, não duplicação. PUT conserva ID/vínculos, arquiva fonte/SHA anterior atomicamente e exige expected_sha256, pares usuários pausados, sem retomada/início/avaliação/contratos pendentes. Estatísticas separam SHA atual; ordens/votos antigos intocados. JSON/Python comuns permanecem imutáveis. Limpeza visual atualiza cartões mas nunca altera ciclos/ledger. Erro de OHLC é por par com até três coletas, 3s de intervalo e janela <9s; jamais estender entrada de 12s, inventar/realinhar preços ou reenviar compras. Deriv só ordena e deduplica registros exatamente iguais; conflitos/desalinhamentos continuam bloqueados.

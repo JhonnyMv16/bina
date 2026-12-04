@@ -1,3 +1,7 @@
+# BINA 3.9.3
+
+Limpar histórico do par atualiza imediatamente o resumo visível. Editar consenso salva o mesmo perfil sem criar outro cartão; seus pares devem estar pausados e sem contratos pendentes. Revisões antigas, ordens e limites preservados. OHLC inválido mantém o par aguardando novas coletas automáticas, com tentativas limitadas e sem liberar compras com dados inválidos. [Detalhes](docs/CORRECOES_3_9_3.md).
+
 # BINA 3.9.2
 
 Consenso: botões Editar (nova versão imutável) e Excluir (sem vínculos). Botões com contraste corrigido; remoção de versões sem uso disponível mesmo com outras análises ativas. Telegram: mensagens compactas sem prefixo BINA e opção independente Análise iniciada. Histórico → Limpar histórico limpa a lista da conta; Operações → menu da moeda → Limpar histórico do par limpa a lista daquele ativo. Pendências, livro financeiro, exportação, estatísticas e limites são preservados; limpeza visual não cria novo ciclo. Apenas admin pode limpar.

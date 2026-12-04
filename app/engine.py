@@ -94,7 +94,7 @@ class Engine:
             except ValueError:meta=dict(id=asset.strategy_id,name='Estratégia/configuração inválida',version='?',error=True)
             cycle=self.cycles.status(asset);analysis=dict(self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None)))
             if cycle['stopped']:analysis['reason']=cycle['stop_reason']
-            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'analysis':analysis,
+            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'history':self.journal.visible_pair_history(asset.symbol),'analysis':analysis,
                         'active':self.is_active(asset.symbol) and not cycle['stopped']})
         return out
     def is_active(self,symbol):
@@ -269,8 +269,21 @@ class Engine:
             ordered=assets[self.cursor:]+assets[:self.cursor];self.cursor=(self.cursor+1)%len(assets)
             for asset in ordered:
                 if not self.running:break
-                await self.analyze_asset(asset,limits,server_time)
+                try:await self.analyze_asset(asset,limits,server_time)
+                except (MarketDataError,BrokerDataError) as exc:
+                    custom=self.strategies.get(asset.strategy_id);period=spec_for(custom,custom.required if custom else asset.slow*3+2).timeframe
+                    self.market_data_failure(asset,period,int(server_time)//period*period,exc)
             if self.running:self.reason=f'Analisando {len(assets)} pares · {self.journal.exposure()["count"]} contratos em aberto.'
+
+    def market_data_failure(self,asset,period,close_at,exc):
+        state=self.analysis.setdefault(asset.symbol,{})
+        count=state.get('data_retry_count',0)+1 if state.get('data_error_bar')==close_at else 1
+        state.update(data_waiting=True,data_retry_count=count,data_error_bar=close_at,signal=None,timeframe_seconds=period)
+        retry=0<=time.time()-close_at<9 and count<3
+        state['data_retry_at']=time.time()+3 if retry else close_at+period
+        state['reason']=str(exc)+(' Nova coleta automática em 3 segundos; nenhuma entrada enviada.' if retry else ' Aguardando próxima vela para nova coleta automática; nenhuma entrada enviada.')
+        if state.get('data_logged_bar')!=close_at:
+            self.journal.log(asset.symbol+': '+state['reason']);state['data_logged_bar']=close_at
 
     async def analyze_asset(self,asset,limits,server_time):
         if not self.is_active(asset.symbol):return
@@ -290,27 +303,28 @@ class Engine:
         spec=spec_for(custom,required);period=spec.timeframe;close_at=int(server_time)//period*period
         if state.get('last_candle')==close_at-period:return
         fetch_bar=int(server_time)//period
-        if state.get('fetch_bar')==fetch_bar:return
+        if state.get('fetch_bar')==fetch_bar:
+            if not (state.get('data_waiting') and time.time()>=state.get('data_retry_at',0) and 0<=time.time()-close_at<9 and state.get('data_retry_count',0)<3):return
         state['fetch_bar']=fetch_bar
         self.phase='histórico de '+asset.symbol
         market=None
         if spec.legacy:
             raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+period<=server_time),key=lambda c:c.epoch)
             state['candles']=[c.model_dump(exclude_none=True) for c in rows[-120:]];state['analyzed_at']=time.time()
-            if len(rows)<required:state['reason']='Histórico insuficiente para esta estratégia.';return
+            if len(rows)<required:raise MarketDataError('Histórico insuficiente para esta estratégia.')
             recent=rows[-required:]
-            if any(c.epoch%period for c in recent):state['reason']='OHLC desalinhado ao timeframe. Entrada bloqueada.';return
-            if any(b.epoch-a.epoch!=period for a,b in zip(recent,recent[1:])):state['reason']='Histórico com interrupções; aguardando sequência contínua.';return
+            if any(c.epoch%period for c in recent):raise MarketDataError('OHLC desalinhado ao timeframe. Entrada bloqueada.')
+            if any(b.epoch-a.epoch!=period for a,b in zip(recent,recent[1:])):raise MarketDataError('Histórico com interrupções; aguardando sequência contínua.')
             chart_rows=rows
         else:
             # Never fetch context at wall-clock "now" after this decision's close.
             # Every timeframe is pinned to the same historical cutoff.
             try:rows,market,chart_rows=await fetch_market(self.broker,asset.symbol,spec,close_at)
             except MarketDataError as exc:
-                state['reason']=str(exc);state['timeframe_seconds']=period
-                if 0<=time.time()-close_at<9:state.pop('fetch_bar',None)
-                return
+                self.market_data_failure(asset,period,close_at,exc);return
             state['candles']=[c.model_dump(exclude_none=True) for c in chart_rows[-120:]];state['analyzed_at']=time.time()
+        if state.pop('data_waiting',False):self.journal.log(asset.symbol+': OHLC válido recuperado. Análise autorizada retomada, respeitando a janela de entrada.')
+        state['data_retry_count']=0
         state['timeframe_seconds']=period
         state['indicators']=chart_indicators(chart_rows,spec.plots,period)
         candle=rows[-1].epoch

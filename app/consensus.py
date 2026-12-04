@@ -313,8 +313,9 @@ def catalog():
         parameters=Parameters.model_json_schema()['properties'],timeframes=list(TIMEFRAMES))
 
 
-def rule_statistics(journal,strategy_id,decay=.5):
+def rule_statistics(journal,strategy_id,decay=.5,sha256=None):
     scope,params=journal.scope();stats={k:dict(rule=k,wins=0,losses=0,ties=0,score=.5,samples=0) for k in RULE_BY_ID}
+    if sha256 is not None:scope+=' AND o.strategy_sha256=?';params=(*params,sha256)
     rows=journal.db.execute("SELECT o.id,o.profit,v.details FROM orders o JOIN consensus_votes v ON v.order_id=o.id WHERE o.status='settled' AND o.strategy_id=?"+scope+' ORDER BY o.settled DESC,o.id DESC LIMIT 1000',(strategy_id,*params)).fetchall()
     for row in reversed(rows):
         payload=json.loads(row['details']);agreeing=payload.get('agreeing',[]);factor=1+.1*max(0,len(agreeing)-1)

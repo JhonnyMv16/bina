@@ -351,7 +351,13 @@ class Deriv:
         try:
             rows=response['candles']
             if not isinstance(rows,list) or len(rows)>count:raise ValueError()
-            return [Candle.model_validate(row) for row in rows]
+            unique={}
+            for raw in rows:
+                candle=Candle.model_validate(raw)
+                if candle.epoch%timeframe:raise BrokerDataError(f'OHLC desalinhado ao timeframe de {timeframe//60} min (epoch {candle.epoch}). Entrada bloqueada.')
+                if candle.epoch in unique and unique[candle.epoch]!=candle:raise BrokerDataError(f'OHLC duplicado com valores conflitantes (epoch {candle.epoch}). Entrada bloqueada.')
+                unique[candle.epoch]=candle
+            return [unique[epoch] for epoch in sorted(unique)]
         except (ValueError,TypeError,KeyError):raise BrokerDataError('Histórico OHLC nativo inválido retornado pela corretora.') from None
 
     async def validate_symbols(self, symbols):
