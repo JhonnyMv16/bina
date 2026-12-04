@@ -3,6 +3,7 @@
 - **Histórico**: data/hora completas (Bahia), filtros, paginação e detalhes de cada entrada, incluindo contrato, preços/horários informados pela corretora, estratégia e martingale. Registros antigos preservados, sem preencher fatos desconhecidos.
 - **Operações**: iniciar/parar todas ou selecionadas, sem zerar ciclos. Conta real continua exigindo confirmação. Parar não vende contratos abertos: acompanha sua liquidação.
 - **Martingale opcional por moeda**: ativar ao criar/editar, multiplicador e níveis. Desligado por padrão; nunca aumenta limites automaticamente. Exemplo padrão 1 → 2 → 4 → 4 até ganho/empate ou limite. Não garante recuperação.
+- **CRT M1**: estratégias de duas velas e variante com tendência SMA20 adicionadas à Biblioteca, sem ativar operações. [Regras e uso](docs/CRT.md).
 - **Consenso**: novas versões podem ser criadas com outras análises em andamento. Modo **Original** executa as funções e coletor da origem em serviço isolado; adaptação 1.0.0 permanece intacta. Leia [as diferenças e dependências](docs/CONTROLES_3_9.md).
 
 Atualizar no diretório do BINA no aaPanel:

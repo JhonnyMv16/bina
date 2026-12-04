@@ -86,6 +86,12 @@ class ControlsAPITests(unittest.TestCase):
         cid=self.c.portal.call(lambda:self.e.cycles.current(PAIRS[0])['id']);body['action']='stop';r=self.c.post('/api/operations/batch',headers=self.h,json=body);self.assertEqual(r.json()['succeeded'],1);self.assertFalse(self.e.running);self.assertEqual(cid,self.c.portal.call(lambda:self.e.cycles.current(PAIRS[0])['id']))
         self.c.portal.call(lambda:self.e.cycles.stop(PAIRS[0],'target','Meta'));body['action']='start';r=self.c.post('/api/operations/batch',headers=self.h,json=body);self.assertEqual(r.json()['failed'],1)
         self.assertEqual(self.c.post('/api/operations/batch',json=body).status_code,403)
+    def test_crt_available_on_site_without_assignment_and_downloadable(self):
+        items=self.c.get('/api/strategies').json()['items']
+        self.assertEqual(len([i for i in items if i['name'].startswith('CRT M1')]),2)
+        self.assertFalse(self.e.running);self.assertFalse(any(a.strategy_id in {i['id'] for i in items if i['name'].startswith('CRT M1')} for a in self.c.portal.call(self.e.operations.get)))
+        for example in ('crt_m1','crt_m1_sma20'):
+            r=self.c.get('/api/strategies/template?format=python&example='+example);self.assertEqual(r.status_code,200);self.assertEqual(r.content,Path('app/strategy_examples/'+example+'.py').read_bytes())
     def test_history_filters_pagination_details_and_account_isolation(self):
         self.e.journal.account='DD';self.e.broker.account='DD'
         def seed():
@@ -105,8 +111,9 @@ class ControlsAPITests(unittest.TestCase):
 
 class ReferenceContractTests(unittest.TestCase):
     def test_exact_source_file_and_immutable_revision_config(self):
-        from app.reference_client import SOURCE_SHA
+        from app.reference_client import SOURCE_SHA,COLLECTOR_SHA
         self.assertEqual(hashlib.sha256(Path('reference_engine/trading/tecnhical_analysis_strategies.py').read_bytes()).hexdigest(),SOURCE_SHA)
+        self.assertEqual(hashlib.sha256(Path('reference_engine/collector.py').read_bytes()).hexdigest(),COLLECTOR_SHA)
         original=ConsensusInput.model_validate(catalog()['original_defaults']);self.assertEqual(len(original.rules),20)
         with self.assertRaises(ValueError):ConsensusInput.model_validate({**original.model_dump(),'quorum':3})
         self.assertEqual(ConsensusStrategy(original).data_spec.volume,'none');self.assertEqual(ConsensusInput().engine_revision,'1.0.0')
@@ -114,3 +121,10 @@ class ReferenceContractTests(unittest.TestCase):
         strategy=ConsensusStrategy(ConsensusInput.model_validate(catalog()['original_defaults']))
         with patch('app.reference_client.request',side_effect=ValueError('offline')):
             with self.assertRaises(ValueError):strategy.check_ready()
+
+    def test_malformed_reference_votes_raise_local_value_error(self):
+        from app.reference_client import evaluate
+        rows=[Candle(epoch=i*60,open=1,high=1,low=1,close=1) for i in range(2000)]
+        for votes in (None,[None]*20,['CALL']*20):
+            with patch('app.reference_client.request',return_value={'votes':votes}):
+                with self.assertRaises(ValueError):evaluate(rows,60,{})

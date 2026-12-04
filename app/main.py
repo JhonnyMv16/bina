@@ -27,6 +27,7 @@ from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES,parse_strategy
 from .python_strategy import PythonStrategy
+from .packaged_strategies import register_packaged
 from .consensus import ConsensusInput,ConsensusStrategy,catalog as consensus_catalog,rule_statistics
 from .market_data import backtest_market,MarketDataError,closed_series
 from .operations import OperationPlan,LimitsInput,AssetOperation,MAX_ASSETS
@@ -78,6 +79,7 @@ async def lifespan(app):
     app.state.telegram=Telegram(journal,vault)
     app.state.ai=AIAdvisor(journal,vault)
     app.state.engine=Engine(journal,broker,Calendar(os.getenv('CALENDAR_URL',''),automatic=True,journal=journal),app.state.telegram,ai=app.state.ai)
+    register_packaged(app.state.engine.strategies)
     app.state.browser_sessions=BrowserSessions(journal)
     app.state.fleet=Fleet(app.state.engine,vault,app.state.telegram,app.state.ai)
     journal.log(f'BINA iniciado em {mode}. Operações paradas por padrão.')
@@ -750,9 +752,9 @@ async def strategy_list():
 
 
 @app.get('/api/strategies/template',dependencies=[Depends(administrator)])
-async def strategy_template(format:Literal['json','python']='json',example:Literal['default','sma_m15']='default'):
-    if example=='sma_m15' and format!='python':raise ValueError('O exemplo SMA M15 usa o formato Python.')
-    name='sma20_sma99_m15_ohlc.py' if example=='sma_m15' else ('estrategia_base.py' if format=='python' else 'estrategia_base.json')
+async def strategy_template(format:Literal['json','python']='json',example:Literal['default','sma_m15','crt_m1','crt_m1_sma20']='default'):
+    if example!='default' and format!='python':raise ValueError('Este exemplo usa o formato Python.')
+    name=(example+'.py') if example in ('crt_m1','crt_m1_sma20') else 'sma20_sma99_m15_ohlc.py' if example=='sma_m15' else ('estrategia_base.py' if format=='python' else 'estrategia_base.json')
     return FileResponse(ROOT/'strategy_examples'/name,filename=name,media_type='text/x-python' if format=='python' else 'application/json')
 
 

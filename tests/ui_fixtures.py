@@ -12,6 +12,7 @@ from app.strategies import StrategyStore,BUILTIN
 from app.operations import OperationStore,OperationPlan
 from app.cycles import OperationCycles
 from app.consensus import catalog as consensus_catalog
+from app.packaged_strategies import register_packaged
 class DOM(HTMLParser):
     def __init__(self):super().__init__();self.root={'tag':'document','attrs':{},'children':[]};self.stack=[self.root]
     def handle_starttag(self,tag,attrs):
@@ -22,6 +23,7 @@ class DOM(HTMLParser):
 j=Journal(':memory:');j.account='D';j.currency='USD';store=StrategyStore(j);ops=OperationStore(j,store)
 item=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.json').read_bytes());py=store.add((Path(__file__).resolve().parents[1]/'app/strategy_examples/estrategia_base.py').read_bytes(),'python')
 ops.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN),dict(symbol='frxGBPUSD',strategy_id=item['id'])]))
+register_packaged(store)
 cycles=OperationCycles(j)
 assets=[]
 for a in ops.get():assets.append({**a.model_dump(),'strategy':store.metadata(a.strategy_id,a.config(j.config())),'cycle':cycles.status(a),'analysis':dict(candles=[dict(close=1),dict(close=2)],reason='Teste local',signal=None,analyzed_at=0)})

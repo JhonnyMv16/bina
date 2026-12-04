@@ -6,11 +6,13 @@ import numpy,pandas,pandas_ta
 import collector
 REVISION='upstream-a3c79c4'
 SOURCE_SHA='7f9548fda4e9021732081273a0b794fa2ced6afa3c569ff650002705a553a956'
+COLLECTOR_SHA='b9f8d58f9159ae6e5bfda447d0fcbec9c3a6180a945d48d7ecdf265f8cf26c48'
 SOCKET='/run/bina-reference/engine.sock'
 
 def health():
     actual=hashlib.sha256(Path('/reference/trading/tecnhical_analysis_strategies.py').read_bytes()).hexdigest()
-    return dict(ok=actual==SOURCE_SHA,revision=REVISION,source_sha256=actual,numpy=numpy.__version__,pandas=pandas.__version__,pandas_ta=pandas_ta.version,talib=False)
+    collector_sha=hashlib.sha256(Path('/reference/collector.py').read_bytes()).hexdigest()
+    return dict(ok=actual==SOURCE_SHA and collector_sha==COLLECTOR_SHA,collector_sha256=collector_sha,revision=REVISION,source_sha256=actual,numpy=numpy.__version__,pandas=pandas.__version__,pandas_ta=pandas_ta.version,talib=False)
 
 def evaluate(payload):
     rows=payload['candles'];tf=payload['timeframe_seconds']
@@ -41,7 +43,7 @@ def evaluate(payload):
             warnings.simplefilter('ignore');direction,_=collector.collect_rule_signals(pandas.DataFrame(clean),balance=0,min_agree=4)
     finally:collector.RULE_BASED_STRATEGIES=original
     calls=sum(v['direction']=='CALL' for v in votes);puts=sum(v['direction']=='PUT' for v in votes);agreeing=[v['rule'] for v in votes if direction and v['direction']==direction]
-    return dict(revision=REVISION,source_sha256=SOURCE_SHA,direction=direction,votes=votes,call_count=calls,put_count=puts,quorum=4,selected=len(votes),agreement_percent=5*len(agreeing),agreeing=agreeing,evaluated_epoch=evaluated[0],input_epoch=clean[-1]['epoch'],dummy_volume=not has_volume,reason='Coletor original: quatro votos; CALL tem precedência no conflito. '+('Volume ausente: placeholder interno zero da origem, não volume de mercado. ' if not has_volume else '')+'Candles avaliados: '+str(evaluated[0]))
+    return dict(revision=REVISION,source_sha256=SOURCE_SHA,collector_sha256=COLLECTOR_SHA,direction=direction,votes=votes,call_count=calls,put_count=puts,quorum=4,selected=len(votes),agreement_percent=5*len(agreeing),agreeing=agreeing,evaluated_epoch=evaluated[0],input_epoch=clean[-1]['epoch'],dummy_volume=not has_volume,reason='Coletor original: quatro votos; CALL tem precedência no conflito. '+('Volume ausente: placeholder interno zero da origem, não volume de mercado. ' if not has_volume else '')+'Candles avaliados: '+str(evaluated[0]))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
