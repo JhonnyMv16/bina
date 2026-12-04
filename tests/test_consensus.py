@@ -194,6 +194,11 @@ class ConsensusApiTests(unittest.TestCase):
         self.assign(item);self.assertEqual(self.c.delete('/api/strategies/'+item['id'],headers=self.h).status_code,400)
         new=self.create(version='1.0.1',quorum=1);self.assertNotEqual(new['id'],item['id'])
         self.assertEqual(self.c.get('/api/consensus/'+item['id']).json(),saved)
+    def test_delete_unused_consensus_while_other_analyses_active(self):
+        item=self.create();self.main.app.state.engine.running=True
+        response=self.c.delete('/api/strategies/'+item['id'],headers=self.h)
+        self.assertEqual(response.status_code,200,response.text);self.assertTrue(self.main.app.state.engine.running)
+        self.assertFalse(any(p['id']==item['id'] for p in self.c.get('/api/consensus').json()['profiles']))
     def test_invalid_config_idle_guards_admin_csrf_and_no_credential_leak(self):
         self.assertEqual(self.c.post('/api/consensus',json=profile().source).status_code,403)
         bad=dict(profile().source,quorum=20);self.assertEqual(self.c.post('/api/consensus',headers=self.h,json=bad).status_code,422)
