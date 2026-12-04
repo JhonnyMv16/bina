@@ -15,6 +15,7 @@ from .core import TZ
 from .strategies import StrategyStore
 from .operations import OperationStore
 from .cycles import OperationCycles
+from .market_data import spec_for,check_capabilities,fetch_market,MarketDataError,chart_indicators
 
 
 from .economic_calendar import Calendar,Event,Feed
@@ -114,6 +115,12 @@ class Engine:
                     raise
             for asset in assets:
                 asset.config(limits);custom=self.strategies.get(asset.strategy_id)
+                required=custom.required if custom else asset.slow*3+2
+                try:check_capabilities(self.broker,asset.symbol,spec_for(custom,required))
+                except MarketDataError as exc:
+                    self.analysis.setdefault(asset.symbol,{})['reason']=str(exc)
+                    self.reason=asset.symbol+': '+str(exc);self.journal.log(self.reason)
+                    raise
                 if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
                 if getattr(custom,'kind','json')=='ai':
                     if not self.ai:raise ValueError('Configure a IA no painel antes de iniciar este par.')
@@ -259,18 +266,35 @@ class Engine:
         if config.news_filter:
             reason=self.calendar.reason(asset.symbol,time.time())
             if reason:state['reason']=reason;return
-        if state.get('last_candle')==int(server_time)//60*60-60:return
-        fetch_bar=int(server_time)//60
+        required=custom.required if custom else config.slow*3+2
+        spec=spec_for(custom,required);period=spec.timeframe;close_at=int(server_time)//period*period
+        if state.get('last_candle')==close_at-period:return
+        fetch_bar=int(server_time)//period
         if state.get('fetch_bar')==fetch_bar:return
         state['fetch_bar']=fetch_bar
         self.phase='histórico de '+asset.symbol
-        raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+60<=server_time),key=lambda c:c.epoch)
-        state['candles']=[c.model_dump() for c in rows[-100:]];state['analyzed_at']=time.time();required=custom.required if custom else config.slow*3+2
-        if len(rows)<required:state['reason']='Histórico insuficiente para esta estratégia.';return
-        recent=rows[-required:]
-        if any(b.epoch-a.epoch!=60 for a,b in zip(recent,recent[1:])):state['reason']='Histórico com interrupções; aguardando sequência contínua.';return
+        market=None
+        if spec.legacy:
+            raw=await self.broker.candles(asset.symbol);rows=sorted((c for c in raw if c.epoch+period<=server_time),key=lambda c:c.epoch)
+            state['candles']=[c.model_dump(exclude_none=True) for c in rows[-120:]];state['analyzed_at']=time.time()
+            if len(rows)<required:state['reason']='Histórico insuficiente para esta estratégia.';return
+            recent=rows[-required:]
+            if any(c.epoch%period for c in recent):state['reason']='OHLC desalinhado ao timeframe. Entrada bloqueada.';return
+            if any(b.epoch-a.epoch!=period for a,b in zip(recent,recent[1:])):state['reason']='Histórico com interrupções; aguardando sequência contínua.';return
+            chart_rows=rows
+        else:
+            # Never fetch context at wall-clock "now" after this decision's close.
+            # Every timeframe is pinned to the same historical cutoff.
+            try:rows,market,chart_rows=await fetch_market(self.broker,asset.symbol,spec,close_at)
+            except MarketDataError as exc:
+                state['reason']=str(exc);state['timeframe_seconds']=period
+                if 0<=time.time()-close_at<9:state.pop('fetch_bar',None)
+                return
+            state['candles']=[c.model_dump(exclude_none=True) for c in chart_rows[-120:]];state['analyzed_at']=time.time()
+        state['timeframe_seconds']=period
+        state['indicators']=chart_indicators(chart_rows,spec.plots,period)
         candle=rows[-1].epoch
-        if not 0<=time.time()-candle-60<=12:state['reason']='Aguardando próxima vela; entrada atrasada descartada.';return
+        if not 0<=time.time()-candle-period<=12:state['reason']='Aguardando próxima vela; entrada atrasada descartada.';return
         if state.get('last_candle')==candle:return
         state['last_candle']=candle
         if getattr(custom,'kind','json')=='ai' and time.time()-candle-60>3:
@@ -280,7 +304,9 @@ class Engine:
                 direction=await self.ai.signal(rows,config);state['ai_reason']=self.ai.last_reason
                 if not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']:
                     state['reason']='Orientação da IA alterada durante a consulta. Aguardando próxima vela.';return
-            elif getattr(custom,'kind','json')=='python':direction=await asyncio.to_thread(custom.signal,rows,config)
+            elif getattr(custom,'kind','json')=='python':
+                if market is None:direction=await asyncio.to_thread(custom.signal,rows,config)
+                else:direction=await asyncio.to_thread(custom.signal,rows,config,market)
             else:direction=custom.signal(rows,config) if custom else signal(rows,config)
         except ValueError as exc:
             if getattr(custom,'kind','json')=='ai':
@@ -295,6 +321,10 @@ class Engine:
                 self.halt(state['reason'])
             return
         state['signal']=dict(candle=candle,direction=direction,strategy_id=asset.strategy_id,strategy_name=meta['name'])
+        if direction in ('CALL','PUT'):
+            markers=state.setdefault('signals',[])
+            if not any(m['epoch']==candle for m in markers):markers.append({'epoch':candle,'direction':direction})
+            state['signals']=markers[-120:]
         if not direction:state['reason']='IA: '+self.ai.last_reason if getattr(custom,'kind','json')=='ai' else 'Sem sinal da estratégia deste par.';return
         if not self.is_active(asset.symbol):return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
@@ -315,7 +345,7 @@ class Engine:
         if not all(math.isfinite(x) for x in (ask,payout)) or not 0<ask<=config.stake:state['reason']='Proposta inválida ou acima da entrada autorizada.';return
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.is_active(asset.symbol):return
-        if time.time()-candle-60>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
+        if time.time()-candle-period>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
         if getattr(custom,'kind','json')=='ai' and (not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']):
             state['reason']='Configuração da IA alterada antes da compra. Aguardando próxima vela.';return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)

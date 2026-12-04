@@ -262,3 +262,9 @@ A nova página **Corretoras** reúne compatibilidade verificada, estado real das
 Deriv recebe leitor único de WebSocket, assinaturas de candles, heartbeat, RTT, categorias de falha, backoff com jitter e recuperação protegida. Rate limit espera; autorização expirada pede novo login; compra com resposta perdida nunca é reenviada. IA continua independente. A base modular está em `app/brokers/base.py`; novos adaptadores só podem ser instalados como código confiável com evidências e testes.
 
 A atualização usa os mesmos comandos `git pull --ff-only origin main` e `docker compose up -d --build`. O Compose adiciona browser-agent sem porta pública; o primeiro build baixa Chromium. A porta 18080 e o proxy Apache permanecem iguais. Veja [instalação e recursos](docs/CORRETORAS.md#atualização-no-aapanel--apache). Não remova volumes ou a chave existente.
+
+## OHLCV e timeframes por estratégia (3.7)
+
+Python com `DATA_PROTOCOL = 2` recebe o timeframe nativo, até 2.000 velas fechadas, contextos maiores e volume tipado quando fornecido. Scripts antigos continuam M1. JSON também aceita timeframes nativos na gramática atual. Gráfico OHLC mostra médias declaradas e sinais confirmados; backtest M1 agrega só candles completos e usa contextos sem dados futuros. [Contrato e limitações](docs/OHLCV.md).
+
+O feed Deriv integrado não fornece volume documentado; scripts que o exijam são bloqueados com explicação. Não há promessa de executar qualquer formato, dependência ou algoritmo sem adaptação. O exemplo SMA M15 disponível na Biblioteca é explicitamente sem H1 e não substitui a estratégia completa com confirmação de volume. Dados, credenciais e planos anteriores são preservados. Atualize web e strategy-runner juntos com Docker Compose; porta/Apache permanecem.

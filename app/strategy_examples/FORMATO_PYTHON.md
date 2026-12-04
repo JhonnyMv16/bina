@@ -50,6 +50,10 @@ A avaliação Python aceita CSV de 200 a 2.000 velas contínuas, com janela de d
 
 A capacidade global inclui a soma de entradas abertas nos pares da conta; metas e perda máxima são individuais por ciclo de cada par. Uma compra incerta em qualquer par bloqueia todas as novas entradas. Um script não pode contornar confirmação real, orçamento, saldo, pagamento mínimo ou registro durável da ordem. O robô reinicia parado.
 
+## Extensão OHLCV — BINA 3.7
+
+Scripts antigos mantêm este contrato M1, sem reinterpretação. Novos scripts podem declarar `DATA_PROTOCOL = 2`, timeframe nativo, até 2.000 velas principais, três contextos e tipo de volume exigido, até 4.000 velas somadas. Veja [docs/OHLCV.md](../../docs/OHLCV.md) para o contrato completo, validações, gráfico, limites e ausência de volume no feed Deriv. Somente velas fechadas são disponibilizadas; volume não pode ser criado a partir do OHLC. As restrições anteriores de 480/M1 aplicam-se ao protocolo legado.
+
 ## Para IAs
 
-Leia este documento e `estrategia_base.py`. Gere um arquivo Python que siga exatamente o contrato. Use somente biblioteca padrão, janela máxima de 480 velas e cálculos dentro dos limites. Não inclua chave, senha, rede, código de compra, instalação de pacotes ou alegações de lucro comprovado. Explique em `DESCRIPTION` o indicador/método utilizado. Para uma lógica fora dessas condições, proponha a integração necessária em vez de inventar compatibilidade.
+Leia este documento e `estrategia_base.py`. Gere um arquivo Python que siga exatamente o contrato. Use somente biblioteca padrão e cálculos dentro dos limites; legado aceita 480 M1, protocolo 2 segue os requisitos declarados e limites OHLCV. Não inclua chave, senha, rede, código de compra, instalação de pacotes ou alegações de lucro comprovado. Explique em `DESCRIPTION` o indicador/método utilizado. Para uma lógica fora dessas condições, proponha a integração necessária em vez de inventar compatibilidade.

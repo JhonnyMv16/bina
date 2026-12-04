@@ -65,7 +65,7 @@ class Deriv:
         self.mode = mode
         self.lock = asyncio.Lock()
         self.req_id = 0
-        self.request_windows = {'data': deque(), 'trade': deque()}
+        self.request_windows = {'data': deque(), 'trade': deque(), 'history':deque()}
         self.currency = ''
         self.balance_value = None
         self.reader = None
@@ -220,6 +220,15 @@ class Deriv:
         raise BrokerRequestError(f'Deriv recusou {operation}{context}: {code}. ' + help_text)
 
     async def _request(self, ws, payload):
+        if 'ticks_history' in payload:
+            horizon=payload.get('count',1000)*payload.get('granularity',1)
+            end=payload.get('end','latest')
+            deep=horizon>60*86400 or (str(end).isdigit() and int(end)<time.time()-60*86400)
+            if deep:
+                history=self.request_windows.setdefault('history',deque());stamp=time.monotonic()
+                while history and history[0]<=stamp-60:history.popleft()
+                if len(history)>=25:raise BrokerRateLimitError('Limite preventivo de histórico longo atingido. Aguarde a próxima janela.',retry_after=60-(stamp-history[0]))
+                history.append(stamp)
         bucket = 'trade' if any(k in payload for k in ('proposal','proposal_open_contract','buy','sell')) else 'data'
         # Documented application ping/forget are exempt from these API buckets.
         if not any(k in payload for k in ('ping','forget','forget_all')):
@@ -327,6 +336,23 @@ class Deriv:
             # An acknowledged stream with no ID yet stays counted until its first
             # pushed ID arrives or reconnect clears it. Never create duplicate subscriptions.
             self.market.pop(symbol, None); self.stream_times.pop(symbol, None); self.stream_errors.discard(symbol)
+
+    def market_capabilities(self,symbol):
+        # The documented Options OHLC feed does not supply traded/tick volume.
+        from .market_data import TIMEFRAMES
+        return {'timeframes':list(TIMEFRAMES),'volume_types':[],'source':'Deriv Options official OHLC'}
+
+    async def history(self,symbol,timeframe,count,*,end):
+        from .market_data import TIMEFRAMES,MAX_HISTORY
+        if timeframe not in TIMEFRAMES or type(count) is not int or not 1<=count<=MAX_HISTORY+2:
+            raise BrokerDataError('Timeframe ou quantidade de histórico fora dos limites suportados.')
+        if type(end) is not int or end<0:raise BrokerDataError('Fechamento de histórico inválido.')
+        response=await self.rpc({'ticks_history':symbol,'style':'candles','granularity':timeframe,'count':count,'end':str(end)})
+        try:
+            rows=response['candles']
+            if not isinstance(rows,list) or len(rows)>count:raise ValueError()
+            return [Candle.model_validate(row) for row in rows]
+        except (ValueError,TypeError,KeyError):raise BrokerDataError('Histórico OHLC nativo inválido retornado pela corretora.') from None
 
     async def validate_symbols(self, symbols):
         """Use the provider catalog; never guess or silently change a configured asset."""

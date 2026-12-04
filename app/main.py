@@ -25,6 +25,7 @@ from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .strategies import Strategy,MAX_BYTES
 from .python_strategy import PythonStrategy
+from .market_data import backtest_market,MarketDataError
 from .operations import OperationPlan,LimitsInput,AssetOperation,MAX_ASSETS
 from .fleet import Fleet,account_key as trading_key
 from .validation import CapacityConflict,field_errors
@@ -133,7 +134,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.6.0'}
+async def health():return {'ok':True,'version':'3.7.0'}
 
 
 @app.get('/login')
@@ -232,7 +233,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.6.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.7.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -251,7 +252,8 @@ async def fleet_status():
     for c in f.public():
         if not broker_registry.supports(c['provider']):continue
         e=f.get(c['key']);data=engine_status(e)
-        for a in data['operations']:a['analysis'].pop('candles',None)
+        for a in data['operations']:
+            for field in ('candles','indicators','signals'):a['analysis'].pop(field,None)
         rows.append({**c,**data})
     known={(c['account_id'],c['mode']) for c in f.registry.values() if c.get('provider','deriv')=='deriv'}
     orphans=[r for r in f.root.journal.unresolved() if (r['account'],r['mode']) not in known]
@@ -660,8 +662,9 @@ async def strategy_list():
 
 
 @app.get('/api/strategies/template',dependencies=[Depends(administrator)])
-async def strategy_template(format:Literal['json','python']='json'):
-    name='estrategia_base.py' if format=='python' else 'estrategia_base.json'
+async def strategy_template(format:Literal['json','python']='json',example:Literal['default','sma_m15']='default'):
+    if example=='sma_m15' and format!='python':raise ValueError('O exemplo SMA M15 usa o formato Python.')
+    name='sma20_sma99_m15_ohlc.py' if example=='sma_m15' else ('estrategia_base.py' if format=='python' else 'estrategia_base.json')
     return FileResponse(ROOT/'strategy_examples'/name,filename=name,media_type='text/x-python' if format=='python' else 'application/json')
 
 
@@ -680,7 +683,7 @@ async def strategy_upload(file):
 async def strategy_validate(file:UploadFile=File(...)):
     raw,kind=await strategy_upload(file)
     strategy=(PythonStrategy if kind=='python' else Strategy).parse(raw)
-    return {'valid':True,'name':strategy.source['name'],'version':strategy.source['version'],'required_candles':strategy.required,'sha256':strategy.sha,'format':strategy.kind}
+    return {'valid':True,'name':strategy.source['name'],'version':strategy.source['version'],'required_candles':strategy.required,'sha256':strategy.sha,'format':strategy.kind,'data_requirements':strategy.data_spec.public()}
 
 
 @app.post('/api/strategies',status_code=201)
@@ -781,16 +784,29 @@ async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(
         e.evaluating=True
     try:
         try:rows=parse_csv(raw.decode('utf-8-sig'))
-        except Exception:raise ValueError('CSV inválido. Use epoch,open,high,low,close; de 200 a 100.000 velas contínuas de um minuto.') from None
+        except Exception:raise ValueError('CSV inválido. Use epoch,open,high,low,close; de 200 a 100.000 velas M1 contínuas. Volume opcional exige volume e volume_type (real/tick), sem valores negativos ou inválidos.') from None
         if len(rows)<metadata['required_candles']+config.duration_minutes:raise ValueError('CSV insuficiente para o histórico exigido pela estratégia selecionada.')
         decision=custom.signal if custom else None
-        if getattr(custom,'kind','json')=='python':
-            if len(rows)>2000:raise ValueError('Avaliações Python aceitam até 2.000 velas por arquivo.')
+        warmup=metadata['required_candles'];history_limit=500
+        if custom and (getattr(custom,'kind','json')=='python' or custom.data_spec.timeframe!=60):
+            spec=custom.data_spec
+            if getattr(custom,'kind','json')=='python' and max(0,len(rows)-spec.minute_warmup)//(spec.timeframe//60)>2000:raise ValueError('Avaliações Python aceitam até 2.000 janelas do timeframe principal por arquivo.')
+            if spec.volume!='none' and any(c.volume is None or c.volume_type is None or (spec.volume!='reported' and c.volume_type!=spec.volume) for c in rows):raise ValueError('O CSV não contém o volume declarado e exigido por esta estratégia. Informe volume e volume_type (real/tick).')
+            warmup=spec.minute_warmup;history_limit=max(500,spec.minute_window)
+            if len(rows)<=warmup+config.duration_minutes:raise ValueError('CSV M1 insuficiente para o histórico e timeframes exigidos por esta estratégia.')
             deadline=time.monotonic()+30
             def decision(history,settings):
                 if time.monotonic()>deadline:raise ValueError('Avaliação Python excedeu 30 segundos. Reduza o arquivo ou simplifique o algoritmo.')
-                return custom.signal(history,settings)
-        work=asyncio.create_task(asyncio.to_thread(backtest,rows,config,payout,decision,metadata['required_candles']))
+                if spec.legacy:return custom.signal(history,settings)
+                cutoff=history[-1].epoch+60
+                if cutoff%spec.timeframe:return None
+                try:base,market=backtest_market(history,spec,cutoff)
+                except MarketDataError as exc:
+                    # Missing volume must be explicit, never silently remove a required filter.
+                    if spec.volume!='none':raise
+                    return None
+                return custom.signal(base,settings,market) if getattr(custom,'kind','json')=='python' else custom.signal(base,settings)
+        work=asyncio.create_task(asyncio.to_thread(backtest,rows,config,payout,decision,warmup,history_limit))
         try:report=await asyncio.shield(work)
         except asyncio.CancelledError:
             await work

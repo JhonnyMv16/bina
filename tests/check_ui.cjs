@@ -83,6 +83,12 @@ for(const target of ['/settings?deriv=authorized','/settings?deriv=failed','http
   await page.locator('#brokerSearch').fill('');await page.locator('.broker-card.executable').getByRole('button',{name:'Testar conexão',exact:true}).first().click();assert.ok(calls.some(c=>c.path==='/api/fleet/demo-key/check'));await page.waitForFunction(()=>!document.querySelector('.broker-card.executable button').disabled);
   if(process.env.UI_EMIT_PREVIEW)console.log('BINA_PREVIEW:brokers-desktop:'+(await page.screenshot({type:'jpeg',quality:65})).toString('base64'));
  }
+ if(fixture.path==='/market'){
+  const analysis=demo.operations[0].analysis;analysis.timeframe_seconds=900;
+  analysis.candles=Array.from({length:100},(_,i)=>({epoch:1796304000+i*900,open:1+i*.001,high:1.02+i*.001,low:.98+i*.001,close:1.01+i*.001}));
+  analysis.indicators=[20,99].map(n=>({name:'SMA '+n,points:analysis.candles.map(c=>({epoch:c.epoch,value:c.close-.005}))}));analysis.signals=[{epoch:analysis.candles[99].epoch,direction:'CALL'}];await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>document.querySelectorAll('#chart rect').length===100);assert.equal(await page.locator('#chart polyline').count(),2);assert.equal(await page.locator('#chart polygon').count(),1);assert.ok((await page.locator('#chartTitle').textContent()).includes('15 min'));assert.ok((await page.locator('#chart').textContent()).includes('SMA 99'));
+ }
  if(fixture.path==='/settings'){
   assert.equal(await page.locator('.account-row').count(),2);await page.locator('.account-row').nth(1).getByRole('button',{name:'Verificar'}).click();await page.getByText('Conta verificada. Nenhuma entrada iniciada.',{exact:true}).first().waitFor();
   await page.locator('#showAccountLink').click();await page.locator('#oauthSetup').waitFor();assert.equal(await page.locator('#oauthSetup').getAttribute('open'),'');await page.locator('#oauthConfigForm [name=client_id]').fill('oauth-app');await page.locator('#oauthConfigForm button').click();await page.waitForFunction(()=>!document.getElementById('oauthAuthorize').disabled);

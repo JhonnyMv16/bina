@@ -35,3 +35,9 @@ A suíte local passou antes do envio ao CI (um caso de socket Unix permanece lim
 Não houve login na CasaTrade ou nas outras corretoras, autorização externa nova, chamada real de IA, ordem demo/real, envio Telegram ou acesso à VPS. Portanto, não se declara validação financeira autenticada ponta a ponta nem resolução comprovada da queda específica da VPS. Deriv recebeu correções concretas de transporte/protocolo cobertas por regressões; autenticação/produtos/rede da instalação devem ser validados em demo. Somente Deriv executa automaticamente. As demais estão pesquisadas e com acesso manual, limitadas conforme docs/CORRETORAS.md.
 
 robot.sqlite3, app.key, .env, contas, estratégias, ciclos e ordens Deriv são preservados sem reconstrução de tabelas. O navegador usa volumes adicionais, sem nova porta pública; o bloco curto Apache e 18080 permanecem. Falha de navegador não é dependência de startup do motor.
+
+## Revisão 3.7 — OHLCV e multi-timeframe
+
+Novas regressões cobrem protocolo legado sem reinterpretação de constantes próprias, timeframe nativo M15, H1 fechado/as-of, histórico insuficiente/duplicado/desalinhado/com lacunas, janela atrasada, volume ausente/real/tick/zero/negativo/inválido, escopo de volume só no H1, agregação CSV causal e preservação dos preços, metadados incompatíveis, payload acima de 480 velas no worker isolado e bloqueio por requisito não atendido. A intenção continua persistida antes da compra simulada e não há repetição por minuto dentro do M15.
+
+A validação de interface inclui candles OHLC, duas médias, marcador de sinal e rótulo M15. Não se declara lucro, aumento comprovado de acertos, execução autenticada na Deriv/CasaTrade ou disponibilidade de volume onde a fonte não o fornece. O exemplo SMA20/SMA99 M15 está explicitamente rotulado sem H1 e não é a estratégia completa com confirmação de preço/volume ainda indefinida. Confira o resultado definitivo do commit na aba Actions.

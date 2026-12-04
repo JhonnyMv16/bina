@@ -10,12 +10,12 @@ import sys
 import tempfile
 
 SOCKET='/run/bina-strategies/runner.sock'
-MAX_REQUEST=512_000
+MAX_REQUEST=2_000_000
 
 def execute(payload):
     if not isinstance(payload,dict) or set(payload)!={'code','candles','parameters'}:raise ValueError('Invalid request')
     if not isinstance(payload['code'],str) or len(payload['code'].encode())>48000:raise ValueError('Invalid code')
-    if not isinstance(payload['candles'],list) or not 1<=len(payload['candles'])<=480 or not isinstance(payload['parameters'],dict):raise ValueError('Invalid data')
+    if not isinstance(payload['candles'],list) or not 1<=len(payload['candles'])<=2000 or not isinstance(payload['parameters'],dict):raise ValueError('Invalid data')
     with tempfile.TemporaryDirectory() as cwd,tempfile.TemporaryFile() as output,tempfile.TemporaryFile() as errors:
         process=subprocess.Popen([sys.executable,'-I','-B',str(Path(__file__).with_name('worker.py'))],stdin=subprocess.PIPE,stdout=output,stderr=errors,cwd=cwd,env={'PATH':'/usr/local/bin:/usr/bin','PYTHONHASHSEED':'0'},start_new_session=True)
         try:
@@ -35,7 +35,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send(self,status,payload):
         body=json.dumps(payload).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
-        self.send(200,{'service':'bina-strategy-runner'}) if self.path=='/health' else self.send(404,{'error':'not_found'})
+        self.send(200,{'service':'bina-strategy-runner','data_protocol':2,'max_candles':2000,'max_request':MAX_REQUEST}) if self.path=='/health' else self.send(404,{'error':'not_found'})
     def do_POST(self):
         try:
             if self.path!='/signal':raise ValueError('Invalid path')

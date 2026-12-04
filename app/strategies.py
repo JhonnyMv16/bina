@@ -6,6 +6,7 @@ import math
 import re
 import time
 from .core import ema
+from .market_data import DataSpec,TIMEFRAMES
 from .python_strategy import PythonStrategy
 from .ai_strategy import AI_ID,AIMarker,ai_metadata
 
@@ -38,7 +39,8 @@ class Strategy:
     kind="json"
     def __init__(self,source):
         exact(source,{'schema_version','name','version','description','timeframe_seconds','min_candles','indicators','entry'})
-        integer(source['schema_version'],1,1);integer(source['timeframe_seconds'],60,60)
+        integer(source['schema_version'],1,1);integer(source['timeframe_seconds'],60,86400)
+        if source['timeframe_seconds'] not in TIMEFRAMES:fail('timeframe_seconds não suportado.')
         integer(source['min_candles'],20,480)
         for key,minimum,maximum in [('name',3,80),('description',0,600),('version',1,32)]:
             value=source[key]
@@ -53,6 +55,7 @@ class Strategy:
             if indicator['type'] not in ('ema','sma','rsi') or indicator['source'] not in PRICES:fail('indicador ou série não suportado.')
             integer(indicator['period'],2,150);periods.append(indicator['period'])
         self.required=max(source['min_candles'],max(periods)*3+12)
+        self.data_spec=DataSpec(source['timeframe_seconds'],self.required,plots=tuple({'type':p['type'],'period':p['period']} for p in indicators.values() if p['type'] in ('sma','ema') and p['source']=='close')[:4])
         exact(source['entry'],{'call','put'})
         self.nodes=0;self.names=PRICES|set(indicators)
         for rule in source['entry'].values():self.validate_rule(rule,0)
@@ -151,7 +154,7 @@ class StrategyStore:
         if identifier==AI_ID:return ai_metadata(self.journal)
         strategy=self.get(identifier)
         if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,format='builtin',description='EMA configurável e RSI simples de 14 períodos. Experimental.')
-        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'])
+        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'],data_requirements=strategy.data_spec.public())
 
     def list(self):
         config=self.journal.config()

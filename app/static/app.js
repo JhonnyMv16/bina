@@ -230,7 +230,7 @@ function renderStrategies(){
   const title=document.createElement('h3'),description=document.createElement('p');title.textContent=item.name;description.className='strategy-description';description.textContent=item.description;
   const bottom=document.createElement('div');bottom.className='strategy-tile-bottom';const usage=document.createElement('span');usage.className='strategy-use'+(item.used_by.length?' in-use':'');usage.textContent=item.used_by.length?'Em uso em '+item.used_by.length+' '+(item.used_by.length===1?'ativo':'ativos'):'Disponível';bottom.append(usage);
   if(item.format==='ai'){const link=document.createElement('a');link.href='/ai';link.textContent='Configurar IA ↗';bottom.append(link)}else{const candles=document.createElement('span');candles.className='subtle';candles.textContent=item.required_candles+' velas';bottom.append(candles)}
-  const details=document.createElement('details');details.className='strategy-info';const summary=document.createElement('summary');summary.textContent='Ver detalhes';const full=document.createElement('p');full.textContent=item.description;const minimum=document.createElement('p');minimum.textContent='Histórico mínimo: '+item.required_candles+' velas fechadas.';details.append(summary,full,minimum);
+  const details=document.createElement('details');details.className='strategy-info';const summary=document.createElement('summary');summary.textContent='Ver detalhes';const full=document.createElement('p');full.textContent=item.description;const minimum=document.createElement('p');const requirements=item.data_requirements||{timeframe_seconds:60,contexts:{},volume_required:'none'};minimum.textContent='Histórico mínimo: '+item.required_candles+' velas fechadas de '+(requirements.timeframe_seconds/60)+' min.'+(Object.keys(requirements.contexts||{}).length?' Contextos: '+Object.entries(requirements.contexts).map(([tf,n])=>tf/60+' min ('+n+' velas)').join(', ')+'.':'')+(requirements.volume_required!=='none'?' Exige volume '+requirements.volume_required+'; fonte sem esse dado bloqueia o início.':'');details.append(summary,full,minimum);
   if(item.used_by.length){const list=document.createElement('ul');for(const u of item.used_by){const li=document.createElement('li');li.textContent=(u.mode==='real'?'Real':'Demo')+(u.account?' · '+u.account:'')+' · '+u.symbol;list.append(li)}details.append(list)}
   if(!item.builtin){const hash=document.createElement('code');hash.textContent='SHA-256: '+item.sha256;details.append(hash)}
   card.append(head,title,description,bottom,details);$('strategyRows').append(card);
@@ -267,3 +267,21 @@ $('testAI')?.addEventListener('click',async()=>{
  catch(err){showAITest('Não foi possível validar a IA',err.message,'Nenhuma entrada foi enviada. Confira os campos e tente novamente.',true)}
  finally{aiControls(false);$('testAI').textContent='Testar IA'}
 });
+
+// Native OHLC chart. Missing OHLC in a legacy response stays a close line;
+// it is never converted into invented candles or volume.
+function drawMarketChart(analysis){
+ const svg=$('chart');if(!svg)return;const bars=analysis.candles||[];
+ if(!bars.length){svg.replaceChildren();return}
+ if(!bars.every(c=>['epoch','open','high','low','close'].every(k=>Number.isFinite(c[k])))){line('chart',bars.map(c=>c.close));return}
+ svg.replaceChildren();const ns='http://www.w3.org/2000/svg',palette=['#2772ce','#d8891b','#8b5ab1','#087f70'];
+ const index=new Map(bars.map((c,i)=>[c.epoch,i])),series=(analysis.indicators||[]).filter(s=>Array.isArray(s.points)).slice(0,4);
+ const values=bars.flatMap(c=>[c.low,c.high]);for(const s of series)for(const p of s.points)if(index.has(p.epoch)&&Number.isFinite(p.value))values.push(p.value);
+ const low=Math.min(...values),high=Math.max(...values),range=high-low||Math.max(Math.abs(high)*.001,.00001),step=660/bars.length;
+ const y=v=>205-(v-low)/range*170,x=i=>25+(i+.5)*step;
+ function shape(tag,attrs,title){const n=document.createElementNS(ns,tag);for(const [k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(title){const t=document.createElementNS(ns,'title');t.textContent=title;n.append(t)}svg.append(n);return n}
+ for(let i=0;i<4;i++)shape('line',{x1:20,x2:690,y1:35+i*57,y2:35+i*57,stroke:'#edf0e7'});
+ bars.forEach((c,i)=>{const color=c.close>=c.open?'#087f70':'#c25454';shape('line',{x1:x(i),x2:x(i),y1:y(c.high),y2:y(c.low),stroke:color,'stroke-width':1});shape('rect',{x:x(i)-Math.max(1,step*.3),y:Math.min(y(c.open),y(c.close)),width:Math.max(1,step*.6),height:Math.max(1,Math.abs(y(c.open)-y(c.close))),fill:color},date(c.epoch)+' · O '+c.open+' H '+c.high+' L '+c.low+' C '+c.close)});
+ series.forEach((s,j)=>{const points=s.points.filter(p=>index.has(p.epoch)&&Number.isFinite(p.value));shape('polyline',{points:points.map(p=>x(index.get(p.epoch))+','+y(p.value)).join(' '),fill:'none',stroke:palette[j],'stroke-width':1.8},s.name);const label=shape('text',{x:24+j*155,y:17,fill:palette[j],'font-size':10});label.textContent=s.name});
+ for(const m of analysis.signals||[]){if(!index.has(m.epoch)||!['CALL','PUT'].includes(m.direction))continue;const i=index.get(m.epoch),buy=m.direction==='CALL',position=y(buy?bars[i].low:bars[i].high)+(buy?9:-9);shape('polygon',{points:buy?`${x(i)},${position-4} ${x(i)-4},${position+3} ${x(i)+4},${position+3}`:`${x(i)},${position+4} ${x(i)-4},${position-3} ${x(i)+4},${position-3}`,fill:buy?'#087f70':'#c25454'},'Sinal confirmado '+m.direction+' · '+date(m.epoch))}
+}

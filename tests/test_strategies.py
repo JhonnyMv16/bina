@@ -41,7 +41,7 @@ class ScriptTests(unittest.TestCase):
 
     def test_schema_rejects_unknown_fields_types_nan_and_future_offsets(self):
         invalid=[]
-        for key,value in [('schema_version',2),('schema_version',True),('timeframe_seconds',300),('min_candles',481),('name','x'),('name',' '*100+'abc'),('version','1/2'),('python','exec()')]:
+        for key,value in [('schema_version',2),('schema_version',True),('timeframe_seconds',61),('min_candles',481),('name','x'),('name',' '*100+'abc'),('version','1/2'),('python','exec()')]:
             doc=source();doc[key]=value;invalid.append(doc)
         for operand in [{'series':'close','offset':-1},{'series':'close','offset':11},{'series':'missing','offset':0},{'value':float('nan')},{'value':True},{'value':1e20},{'value':10**400}]:
             doc=source();doc['entry']['call']['left']=operand;invalid.append(doc)
@@ -198,6 +198,25 @@ class StrategyApiTests(unittest.TestCase):
         self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':BUILTIN}]})
         self.assertEqual(self.client.delete('/api/strategies/'+item['id'],headers=HEADERS).status_code,200)
         self.assertEqual(self.client.get('/api/report').json()['strategy_info']['id'],item['id'])
+
+    def test_native_m15_backtest_accepts_long_m1_history_with_closed_h1(self):
+        from test_market_data import CODE,NOW
+        from app.python_strategy import PythonStrategy
+        from strategy_runner.server import execute
+        response=self.upload(CODE.encode(),filename='native.py');self.assertEqual(response.status_code,201,response.text)
+        item=response.json()
+        response=self.client.put('/api/operations?mode=demo',headers=HEADERS,json={'assets':[{'symbol':'frxEURUSD','strategy_id':item['id']}]})
+        self.assertEqual(response.status_code,200,response.text)
+        start=NOW-2100*60
+        csv='epoch,open,high,low,close\n'+'\n'.join(f'{start+i*60},1,1,.9,1' for i in range(2100))
+        with patch.object(PythonStrategy,'request',side_effect=lambda path,body:execute(body)):
+            result=self.client.post('/api/backtest',headers=HEADERS,files={'file':('native.csv',csv)},data={'payout':'.8','symbol':'frxEURUSD'})
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()['trades'],40)
+        self.assertEqual(result.json()['strategy_info']['data_requirements']['timeframe_seconds'],900)
+        self.assertFalse(self.main.app.state.engine.evaluating)
+        example=self.client.get('/api/strategies/template?format=python&example=sma_m15')
+        self.assertEqual(example.status_code,200);self.assertIn('sem filtro H1',example.text)
 
     def test_permissions_and_executable_upload_rejection(self):
         self.assertEqual(self.upload(filename='strategy.py').status_code,400)

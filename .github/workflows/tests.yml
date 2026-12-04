@@ -30,6 +30,7 @@ jobs:
         run: |
           docker compose up -d --wait --wait-timeout 120
           docker compose exec -T robot python -c "from pathlib import Path; from app.python_strategy import PythonStrategy; from app.core import Candle,Settings; s=PythonStrategy.parse(Path('/app/app/strategy_examples/estrategia_base.py').read_bytes()); s.check_ready(); rows=[Candle(epoch=i*60,open=1,high=1,low=1,close=1) for i in range(100)]; assert s.signal(rows,Settings()) is None; print('Strategy socket verified without broker credentials')"
+          docker compose exec -T robot python -c "from pathlib import Path; from app.python_strategy import PythonStrategy; from app.core import Candle,Settings; s=PythonStrategy.parse(Path('/app/app/strategy_examples/sma20_sma99_m15_ohlc.py').read_bytes()); s.check_ready(); rows=[Candle(epoch=i*900,open=1,high=1.1 if i==99 else 1,low=1,close=1.1 if i==99 else 1) for i in range(100)]; assert s.signal(rows,Settings())=='CALL'; print('Native M15 closed OHLC and SMA crossover verified through isolated socket')"
           docker compose exec -T robot python -c "import asyncio; from app.browser_sessions import BrowserSessions; from app.core import Journal; j=Journal(':memory:'); result=asyncio.run(BrowserSessions(j).health()); assert result['available'] and result['manual_only']; print('Authenticated app can reach isolated browser socket; no broker sessions opened'); j.db.close()"
       - name: Clean isolated test containers
         if: always()

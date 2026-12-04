@@ -30,7 +30,7 @@ JSON não aceita comentários, vírgula final nem chaves repetidas. Arquivos dev
 
 ## Velas e indicadores
 
-Somente velas OHLC fechadas de **um minuto** são disponibilizadas. `timeframe_seconds` deve ser 60. `min_candles` aceita inteiros de 20 a 480. O histórico efetivo é o maior valor entre `min_candles` e `3 × maior período + 12`. A API busca até 500 velas; histórico insuficiente ou com lacunas bloqueia a análise.
+Somente velas OHLC fechadas são disponibilizadas. A partir do BINA 3.7, `timeframe_seconds` pode ser 60, 120, 180, 300, 600, 900, 1800, 3600, 7200, 14400, 28800 ou 86400, conforme a fonte; arquivos antigos em 60 mantêm seu comportamento. `min_candles` aceita inteiros de 20 a 480. O histórico efetivo é o maior valor entre `min_candles` e `3 × maior período + 12`. A API usa o histórico nativo do timeframe selecionado; histórico insuficiente ou com lacunas bloqueia a análise.
 
 Até 12 indicadores podem ser declarados. Os nomes começam por letra minúscula e contêm até 32 letras minúsculas/números/sublinhados. `open`, `high`, `low` e `close` são reservados às séries de preço.
 
@@ -79,3 +79,5 @@ As operações gravam a identificação da estratégia antes de enviar a compra.
 ## Contexto para IAs
 
 Ao gerar um script, leia este documento e `estrategia_base.json`. Gere somente JSON válido, mantendo `schema_version:1`, todas as chaves obrigatórias e apenas operadores/indicadores descritos. Não invente código Python, URLs de dados externos ou novos tipos de indicadores dentro do JSON. Se a estratégia precisar de algo fora da gramática, será necessária uma alteração validada em `app/strategies.py`, não apenas um upload.
+
+Contextos de outros timeframes e requisitos de volume pertencem ao protocolo Python 2, documentado em docs/OHLCV.md; a gramática JSON não foi ampliada com filtros implícitos.

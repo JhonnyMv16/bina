@@ -159,3 +159,11 @@ Campos públicos de capacidade foram renomeados para entradas aguardando resulta
 Deriv passa a usar leitor dedicado/correlação de futures, streams OHLC e cache validado. Ping de aplicação, RTT, relógio ajustado por percurso, quotas/backoff e erros tipados orientam Engine.run. connection_events persiste categorias sanitizadas por conta. A compra já persistida com resposta de transporte perdida continua uncertain. Apenas quedas transitórias permitem a retomada autorizada. A origem de dados é sempre a do adaptador daquela conta.
 
 browser-agent é container independente com Chromium iniciado sob demanda, perfis privados e UDS; o web faz gateway admin/CSRF para imagens e ações humanas. Não recebe banco, .env ou cofre do app. EgressProxy fixa IP público por conexão e bloqueia rede privada/loopback/metadados. Não intercepta TLS. Limites de contexto/páginas/idle/recursos não são garantia de capacidade da VPS. A indisponibilidade do serviço não impede startup ou negociação Deriv.
+
+## Contrato OHLCV 3.7
+
+`app/market_data.py` define DataSpec e validações de séries fechadas/as-of. Python v2 é adesão explícita por DATA_PROTOCOL=2; scripts legados continuam M1/480, com suas constantes próprias sem nova interpretação. JSON v1 estende somente o enum de timeframes. Deriv.history consulta granularity nativa e end fixado ao fechamento, com capacidade de volume declarada ausente. Não há feed externo substituto para OTC ou volume fabricado.
+
+Engine deriva agendamento/idade/deduplicação do timeframe principal; contextos maiores nunca passam do cutoff da decisão. Ausência/dado inválido bloqueia a avaliação; capacidade incompatível bloqueia o início. O runner recebe dados públicos validados, até 2.000 principais e 4.000 totais declarados, em payload limitado a 2 MB; isolamento CPU/memória/rede continua. Health informa a capacidade para evitar rodar scripts grandes em runner antigo.
+
+Gráfico renderiza OHLC e médias SMA/EMA estáticas dos metadados, com setas de sinais observados (não ordens). Cálculos do script continuam fora do web. Backtest usa CSV M1 e agrega causalmente para o timeframe da estratégia, mantendo resolução de expiração em minutos e limite de chamadas/tempo. Contrato completo em docs/OHLCV.md.

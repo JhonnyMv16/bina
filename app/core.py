@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 
 TZ = ZoneInfo('America/Bahia')
 
@@ -51,8 +51,22 @@ class Candle(BaseModel):
     low: float = Field(gt=0)
     close: float = Field(gt=0)
 
+    volume: float | None = Field(default=None,ge=0)
+    volume_type: str | None = Field(default=None,pattern=r'^(real|tick)$')
+
+    @field_validator('epoch','open','high','low','close','volume',mode='before')
+    @classmethod
+    def numeric_not_boolean(cls,value):
+        if isinstance(value,bool):raise ValueError('Valores OHLCV devem ser números, não booleanos.')
+        return value
+
+    @field_validator('volume','volume_type',mode='before')
+    @classmethod
+    def blank_volume(cls,value):return None if value=='' else value
+
     @model_validator(mode='after')
     def coherent(self):
+        if (self.volume is None)!=(self.volume_type is None):raise ValueError('Volume exige quantidade e tipo explícitos; não é presumido pelo OHLC.')
         if self.low > min(self.open, self.close) or self.high < max(self.open, self.close) or self.low > self.high:
             raise ValueError('OHLC inconsistente.')
         return self
@@ -312,7 +326,7 @@ def parse_csv(text: str) -> list[Candle]:
     return rows
 
 
-def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision=None, warmup=None) -> dict:
+def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision=None, warmup=None, history_limit=500) -> dict:
     """Fixed rules, final 30% holdout, next-bar entry. A simplified model, NOT broker fills."""
     if not math.isfinite(payout) or not 0.1 <= payout <= 2:
         raise ValueError('Pagamento simulado inválido.')
@@ -321,7 +335,7 @@ def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision
     for i in range(start, len(rows) - config.duration_minutes + 1):
         if i < next_entry:
             continue
-        direction = (decision or signal)(rows[max(0, i-500):i], config)
+        direction = (decision or signal)(rows[max(0, i-history_limit):i], config)
         if not direction:
             continue
         entry = rows[i].open
