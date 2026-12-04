@@ -1,0 +1,46 @@
+'use strict';
+let consensusCatalog=null,consensusBusy=false;
+function consensusTimeframe(seconds){return seconds<3600?seconds/60+' min':seconds/3600+' h'}
+function updateConsensusControls(){if(!$('consensusPage'))return;const locked=libraryLocked();$('consensusLock').hidden=!locked;$('saveConsensus').disabled=locked||consensusBusy;fillAccountSelect('consensusStatsAccount',true);$('consensusStatsAccount').options[0].textContent='Escolha uma conta';}
+async function loadConsensus(){consensusCatalog=await api('consensus');renderConsensus();updateConsensusControls();}
+function renderConsensus(){
+ const host=$('consensusProfiles'),stats=$('consensusStatsProfile'),previous=stats.value;host.replaceChildren();stats.replaceChildren(new Option('Escolha um perfil',''));
+ $('consensusEmpty').hidden=!!consensusCatalog.profiles.length;
+ for(const item of consensusCatalog.profiles){
+  stats.append(new Option(item.name+' · v'+item.version,item.id));const card=document.createElement('article');card.className='strategy-tile';
+  const tag=document.createElement('span');tag.className='format-tag format-consensus';tag.textContent='CONSENSO · v'+item.version;
+  const name=document.createElement('h3');name.textContent=item.name;const description=document.createElement('p');description.className='strategy-description';description.textContent=item.description;
+  const info=document.createElement('p');info.className='subtle';info.textContent=consensusTimeframe(item.data_requirements.timeframe_seconds)+' · '+item.required_candles+' velas · '+(item.used_by.length?'Em uso em '+item.used_by.length+' operação(ões)':'Disponível');
+  const controls=document.createElement('div');controls.className='strategy-tile-bottom';const edit=document.createElement('button');edit.type='button';edit.className='secondary compact';edit.textContent='Criar nova versão';edit.addEventListener('click',async()=>{edit.disabled=true;try{const c=await api('consensus/'+encodeURIComponent(item.id));const match=/^(\d+)\.(\d+)\.(\d+)$/.exec(c.version);c.version=match?match[1]+'.'+match[2]+'.'+(Number(match[3])+1):c.version+'-nova';openConsensus(c)}catch(err){toast(err.message)}finally{edit.disabled=false}});
+  const download=document.createElement('a');download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar JSON';controls.append(edit,download);card.append(tag,name,description,info,controls);host.append(card);
+ }
+ if(consensusCatalog.profiles.some(p=>p.id===previous))stats.value=previous;
+}
+function updateConsensusRules(){const chosen=[...document.querySelectorAll('[data-consensus-rule]:checked')].map(i=>i.value);$('consensusRuleCount').textContent=chosen.length+' selecionadas';$('consensusVolumeNote').hidden=!consensusCatalog.rules.some(r=>r.requires_volume&&chosen.includes(r.id));}
+function openConsensus(config=consensusCatalog.defaults){
+ const form=$('consensusForm');clearFormError('consensusError',form);form.reset();$('consensusRuleSearch').value='';
+ const tf=form.elements.timeframe_seconds;tf.replaceChildren();for(const seconds of consensusCatalog.timeframes)tf.append(new Option(consensusTimeframe(seconds),seconds));
+ for(const field of form.elements){if(!field.name||field.dataset.parameter)continue;if(config[field.name]!==undefined)field.value=config[field.name]}
+ const host=$('consensusRuleChoices');host.replaceChildren();
+ for(const rule of consensusCatalog.rules){const label=document.createElement('label');label.className='consensus-rule';label.dataset.search=(rule.name+' '+rule.description).toLocaleLowerCase('pt-BR');const input=document.createElement('input');input.type='checkbox';input.dataset.consensusRule='true';input.value=rule.id;input.checked=config.rules.includes(rule.id);input.addEventListener('change',updateConsensusRules);const body=document.createElement('span'),name=document.createElement('strong'),note=document.createElement('small');name.textContent=rule.name;note.textContent=rule.description+(rule.requires_volume?' · EXIGE VOLUME':'');body.append(name,note);label.append(input,body);host.append(label);}
+ const parameters=$('consensusParameters');parameters.replaceChildren();
+ for(const [key,schema]of Object.entries(consensusCatalog.parameters)){const label=document.createElement('label');label.textContent=schema.title;const input=document.createElement('input');input.type='number';input.dataset.parameter=key;input.name='parameter_'+key;input.required=true;input.step=schema.type==='integer'?'1':'any';if(schema.minimum!==undefined)input.min=schema.minimum;if(schema.maximum!==undefined)input.max=schema.maximum;if(schema.exclusiveMinimum!==undefined)input.min=schema.exclusiveMinimum===0?Number.MIN_VALUE:schema.exclusiveMinimum+Number.EPSILON;input.value=config.parameters[key];label.append(input);parameters.append(label);}
+ updateConsensusRules();updateConsensusControls();$('consensusDialogTitle').textContent='Configurar perfil de consenso';$('consensusDialog').showModal();
+}
+$('newConsensus')?.addEventListener('click',()=>{if(consensusCatalog)openConsensus()});
+$('closeConsensus')?.addEventListener('click',()=>{if(!consensusBusy)$('consensusDialog').close()});
+$('consensusDialog')?.addEventListener('cancel',e=>{if(consensusBusy)e.preventDefault()});
+$('consensusRuleSearch')?.addEventListener('input',e=>{const query=e.target.value.toLocaleLowerCase('pt-BR');for(const rule of document.querySelectorAll('.consensus-rule'))rule.hidden=!rule.dataset.search.includes(query)});
+$('consensusForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();if(consensusBusy||!e.target.reportValidity())return;clearFormError('consensusError',e.target);
+ const data=structuredClone(consensusCatalog.defaults);for(const field of e.target.elements){if(field.dataset.parameter)data.parameters[field.dataset.parameter]=Number(field.value);else if(field.name)data[field.name]=field.type==='number'||field.name==='timeframe_seconds'?Number(field.value):field.value}
+ data.rules=[...document.querySelectorAll('[data-consensus-rule]:checked')].map(i=>i.value);consensusBusy=true;updateConsensusControls();
+ try{const item=await api('consensus','POST',data);$('consensusDialog').close();await loadConsensus();toast('Perfil '+item.name+' salvo. Escolha esta versão no ativo em Operações. Nenhuma entrada iniciada.');}
+ catch(err){showFormError('consensusError',err,e.target)}finally{consensusBusy=false;updateConsensusControls()}
+});
+$('loadConsensusStats')?.addEventListener('click',async e=>{
+ const id=$('consensusStatsProfile').value,key=$('consensusStatsAccount').value;if(!id||!key){toast('Escolha o perfil e a conta.');return}
+ e.target.disabled=true;const note=$('consensusStatsNote');note.textContent='Consultando resultados registrados…';$('consensusStatsRows').replaceChildren();
+ try{const result=await api('consensus/'+encodeURIComponent(id)+'/statistics?account_key='+encodeURIComponent(key));if(id!==$('consensusStatsProfile').value||key!==$('consensusStatsAccount').value)return;note.textContent=result.orders+' contratos liquidados na amostra. '+result.note;for(const row of result.rules){const tr=document.createElement('tr');cell(tr,consensusCatalog.rules.find(r=>r.id===row.rule)?.name||row.rule);cell(tr,row.samples);cell(tr,row.wins);cell(tr,row.losses);cell(tr,row.ties);cell(tr,row.samples?money(row.score*100)+' / 100':'Sem amostra');$('consensusStatsRows').append(tr)}}catch(err){note.textContent=err.message}finally{e.target.disabled=false}
+});
+for(const id of ['consensusStatsProfile','consensusStatsAccount'])$(id)?.addEventListener('change',()=>{$('consensusStatsRows').replaceChildren();$('consensusStatsNote').textContent='Clique em Consultar histórico para esta seleção.'});

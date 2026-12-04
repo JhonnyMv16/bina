@@ -174,3 +174,12 @@ Gráfico renderiza OHLC e médias SMA/EMA estáticas dos metadados, com setas de
 AIAdvisor mantém protocolos distintos para OpenAI Responses, Gemini generateContent e Groq Chat Completions. Chaves, versões, quota e bloqueio permanecem separados por provedor/assinatura e compartilhados na instalação. Groq usa JSON Schema estrito, escolha única terminada em stop e validação local; nenhuma resposta livre/ferramenta autoriza ordens. Modelo com slash só é aceito no Groq.
 
 /api/ai/preview é admin/CSRF, resolve account_key e operação explícitos, coleta e valida 100 M1 fechados no gate da conta e libera o gate antes da IA. Nunca conecta/inicia/propõe/compra. AIAdvisor.test recebe snapshot interno opcional, compartilha lock/quota/cooldown com o diagnóstico e devolve decisão e evidências somente na prévia. Rascunho não muda configuração/estado do motor. Detalhes em docs/IA.md.
+
+
+## Integração de análise 3.8
+
+app/consensus.py fornece schema numérico validado, 20 regras técnicas, cálculos OHLC determinísticos e consenso. ConsensusStrategy usa DataSpec e é carregada por StrategyStore via kind=consensus ou discriminador JSON alexis-consensus. Versões continuam na mesma tabela/id/hash e são escolhidas explicitamente nos planos existentes. Cálculo confiável roda em thread sem banco/rede/credenciais; não é execução de Python importado.
+
+O Engine coleta candles sob o mesmo cutoff, avalia o perfil e mantém votos em analysis.consensus. Journal.reserve insere o snapshot em consensus_votes na mesma transação da intenção antes de buy. Falhas de cálculo isolam só o par. Liquidação/compra incerta/multicontas/IA continuam com as guardas anteriores. Estatísticas derivam de ordens liquidadas com join pelo order_id e scope de conta/modo/moeda/versão, sem modificar trading.
+
+/consensus é página administrativa com editor de perfis, regras/indicadores progressivos e histórico por conta. Biblioteca importa/exporta JSON e Operações/Histórico mostram votos. O executor do projeto externo não foi incorporado; diferenças auditadas e limites em docs/CONSENSO.md e docs/AUDITORIA_BINARY_OPTIONS_BOT.md.

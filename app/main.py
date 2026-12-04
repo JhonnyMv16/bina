@@ -24,8 +24,9 @@ from .core import Journal,Settings,parse_csv,backtest
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
-from .strategies import Strategy,MAX_BYTES
+from .strategies import Strategy,MAX_BYTES,parse_strategy
 from .python_strategy import PythonStrategy
+from .consensus import ConsensusInput,ConsensusStrategy,catalog as consensus_catalog,rule_statistics
 from .market_data import backtest_market,MarketDataError,closed_series
 from .operations import OperationPlan,LimitsInput,AssetOperation,MAX_ASSETS
 from .fleet import Fleet,account_key as trading_key
@@ -135,7 +136,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.7.2'}
+async def health():return {'ok':True,'version':'3.8.0'}
 
 
 @app.get('/login')
@@ -152,6 +153,7 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/market')
 @app.get('/operations')
 @app.get('/limits')
+@app.get('/consensus')
 @app.get('/strategies')
 @app.get('/history')
 @app.get('/analytics')
@@ -234,7 +236,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.7.2',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.8.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -713,7 +715,7 @@ async def strategy_upload(file):
 @app.post('/api/strategies/validate',dependencies=[Depends(administrator)])
 async def strategy_validate(file:UploadFile=File(...)):
     raw,kind=await strategy_upload(file)
-    strategy=(PythonStrategy if kind=='python' else Strategy).parse(raw)
+    strategy=parse_strategy(raw,kind)
     return {'valid':True,'name':strategy.source['name'],'version':strategy.source['version'],'required_candles':strategy.required,'sha256':strategy.sha,'format':strategy.kind,'data_requirements':strategy.data_spec.public()}
 
 
@@ -725,6 +727,37 @@ async def strategy_add(file:UploadFile=File(...),user=Depends(administrator)):
         item=e.strategies.add(raw,kind)
         e.journal.log(f"Estratégia {item['name']} v{item['version']} cadastrada por {user['username']}. Nenhuma seleção alterada.")
     return item
+
+
+@app.get('/api/consensus',dependencies=[Depends(administrator)])
+async def consensus_config():
+    e=app.state.engine
+    items=[{**i,'used_by':app.state.fleet.uses(i['id'])} for i in e.strategies.list() if i['format']=='consensus']
+    return {**consensus_catalog(),'profiles':items}
+
+
+@app.post('/api/consensus',status_code=201)
+async def consensus_create(data:ConsensusInput,user=Depends(administrator)):
+    e=app.state.engine
+    async with e.gate:
+        strategy_idle(e)
+        item=e.strategies.add(ConsensusStrategy(data).text.encode(),'consensus')
+        e.journal.log('Perfil de consenso '+item['name']+' v'+item['version']+' criado por '+user['username']+'. Nenhuma operação iniciada.')
+    return item
+
+
+@app.get('/api/consensus/{strategy_id}',dependencies=[Depends(administrator)])
+async def consensus_profile(strategy_id:str):
+    strategy=app.state.engine.strategies.get(strategy_id)
+    if not isinstance(strategy,ConsensusStrategy):raise ValueError('Escolha um perfil de consenso.')
+    return strategy.source
+
+
+@app.get('/api/consensus/{strategy_id}/statistics',dependencies=[Depends(administrator)])
+async def consensus_statistics(strategy_id:str,account_key:str=Query(...,min_length=1,max_length=64)):
+    e=app.state.fleet.resolve(account_key);strategy=e.strategies.get(strategy_id)
+    if not isinstance(strategy,ConsensusStrategy):raise ValueError('Escolha um perfil de consenso.')
+    return rule_statistics(e.journal,strategy_id,strategy.config.confidence_decay)
 
 
 @app.put('/api/strategies/selection/{mode}',dependencies=[Depends(administrator)])
@@ -776,6 +809,14 @@ async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),accou
     return app.state.fleet.resolve(account_key).journal.history(limit,offset)
 
 
+@app.get('/api/orders/{order_id}/consensus',dependencies=[Depends(authenticated)])
+async def consensus_order(order_id:int=APIPath(...,ge=1,le=9223372036854775807),account_key:str=Query('',max_length=64)):
+    journal=app.state.fleet.resolve(account_key).journal;scope,params=journal.scope()
+    row=journal.db.execute('SELECT o.id,o.strategy_name,o.strategy_version,o.strategy_sha256,v.details FROM orders o JOIN consensus_votes v ON v.order_id=o.id WHERE o.id=?'+scope,(order_id,*params)).fetchone()
+    if not row:raise HTTPException(404,'Votos não encontrados para esta ordem e conta.')
+    return dict(order_id=row['id'],strategy=row['strategy_name'],version=row['strategy_version'],sha256=row['strategy_sha256'],analysis=json.loads(row['details']))
+
+
 @app.get('/api/export',dependencies=[Depends(authenticated)])
 async def export(account_key:str=Query('',max_length=64)):
     stream=io.StringIO();fields=['id','created','account','mode','currency','symbol','direction','stake','status','profit','contract_id','settled','strategy_id','strategy_name','strategy_version','strategy_sha256','cycle_id']
@@ -819,15 +860,15 @@ async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(
         if len(rows)<metadata['required_candles']+config.duration_minutes:raise ValueError('CSV insuficiente para o histórico exigido pela estratégia selecionada.')
         decision=custom.signal if custom else None
         warmup=metadata['required_candles'];history_limit=500
-        if custom and (getattr(custom,'kind','json')=='python' or custom.data_spec.timeframe!=60):
+        if custom and (getattr(custom,'kind','json') in ('python','consensus') or custom.data_spec.timeframe!=60):
             spec=custom.data_spec
-            if getattr(custom,'kind','json')=='python' and max(0,len(rows)-spec.minute_warmup)//(spec.timeframe//60)>2000:raise ValueError('Avaliações Python aceitam até 2.000 janelas do timeframe principal por arquivo.')
+            if getattr(custom,'kind','json') in ('python','consensus') and max(0,len(rows)-spec.minute_warmup)//(spec.timeframe//60)>2000:raise ValueError('Avaliações Python/consenso aceitam até 2.000 janelas do timeframe principal por arquivo.')
             if spec.volume!='none' and any(c.volume is None or c.volume_type is None or (spec.volume!='reported' and c.volume_type!=spec.volume) for c in rows):raise ValueError('O CSV não contém o volume declarado e exigido por esta estratégia. Informe volume e volume_type (real/tick).')
             warmup=spec.minute_warmup;history_limit=max(500,spec.minute_window)
             if len(rows)<=warmup+config.duration_minutes:raise ValueError('CSV M1 insuficiente para o histórico e timeframes exigidos por esta estratégia.')
             deadline=time.monotonic()+30
             def decision(history,settings):
-                if time.monotonic()>deadline:raise ValueError('Avaliação Python excedeu 30 segundos. Reduza o arquivo ou simplifique o algoritmo.')
+                if time.monotonic()>deadline:raise ValueError('Avaliação do algoritmo excedeu 30 segundos. Reduza o arquivo ou simplifique o algoritmo.')
                 if spec.legacy:return custom.signal(history,settings)
                 cutoff=history[-1].epoch+60
                 if cutoff%spec.timeframe:return None

@@ -304,6 +304,10 @@ class Engine:
                 direction=await self.ai.signal(rows,config);state['ai_reason']=self.ai.last_reason
                 if not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']:
                     state['reason']='Orientação da IA alterada durante a consulta. Aguardando próxima vela.';return
+            elif getattr(custom,'kind','json')=='consensus':
+                evaluation=await asyncio.to_thread(custom.evaluate,rows)
+                evaluation.update(candle=candle,timeframe_seconds=period,engine_revision=custom.config.engine_revision,profile_sha256=meta['sha256'])
+                state['consensus']=evaluation;direction=evaluation['direction']
             elif getattr(custom,'kind','json')=='python':
                 if market is None:direction=await asyncio.to_thread(custom.signal,rows,config)
                 else:direction=await asyncio.to_thread(custom.signal,rows,config,market)
@@ -316,6 +320,9 @@ class Engine:
                 if not self.running:self.reason=state['reason']
                 self.journal.log(asset.symbol+': '+state['reason'])
                 self.notify('errors',asset.symbol+': '+state['reason'],key='ai-error:'+self.broker.account+':'+asset.symbol)
+            elif getattr(custom,'kind','json')=='consensus':
+                await self.stop_pair(asset.symbol);state['reason']='Consenso pausado: '+str(exc)
+                self.journal.log(asset.symbol+': '+state['reason'])
             else:
                 state['reason']='Falha ou limite de execução da estratégia. Confira o script e o serviço de estratégias.'
                 self.halt(state['reason'])
@@ -325,7 +332,7 @@ class Engine:
             markers=state.setdefault('signals',[])
             if not any(m['epoch']==candle for m in markers):markers.append({'epoch':candle,'direction':direction})
             state['signals']=markers[-120:]
-        if not direction:state['reason']='IA: '+self.ai.last_reason if getattr(custom,'kind','json')=='ai' else 'Sem sinal da estratégia deste par.';return
+        if not direction:state['reason']='IA: '+self.ai.last_reason if getattr(custom,'kind','json')=='ai' else state['consensus']['reason'] if getattr(custom,'kind','json')=='consensus' else 'Sem sinal da estratégia deste par.';return
         if not self.is_active(asset.symbol):return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
@@ -351,7 +358,9 @@ class Engine:
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)
         if reason:state['reason']=reason;return
         if reason:=health():state['reason']=reason;return
-        try:oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'])
+        try:
+            details={'analysis':state['consensus']} if getattr(custom,'kind','json')=='consensus' else {}
+            oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'],**details)
         except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
         try:
             self.phase='compra de '+asset.symbol

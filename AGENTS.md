@@ -95,3 +95,12 @@ Até 2.000 barras principais, três contextos, 4.000 barras somadas; payload do 
 ## IA Groq e prévia (3.7.1)
 
 Leia docs/IA.md ao alterar a IA. Groq usa endpoint fixo Chat Completions e JSON Schema estrito; preserve chaves separadas, sem fallback/retry pago. Modelos com slash pertencem somente ao Groq. Preview /api/ai/preview é admin/CSRF e exige account_key/par cadastrado, conta conectada, relógio/saúde e 100 M1 fechados validados da própria corretora; não conecta, inicia, propõe ou compra. Use o gate só na coleta. Chamada manual compartilha cota salva/cooldown/lock com diagnóstico; nunca alimentar sua resposta no motor. Não confundir prova de protocolo/dados transmitidos com análise correta ou lucro. Sem chave e resposta autenticada, relate esse limite claramente.
+
+
+## Motor de consenso (3.8)
+
+Leia docs/CONSENSO.md e docs/AUDITORIA_BINARY_OPTIONS_BOT.md antes de mudar este núcleo. app/consensus.py adapta sob MIT o catálogo de 20 regras de alexisselorm/binary_options_bot; preserve THIRD_PARTY_NOTICES.md. Perfil é JSON validado, kind=consensus, revisão matemática e origin_commit fixos, SHA/ID canônicos e imutáveis. Não alterar fórmulas de revisão antiga silenciosamente. Configuração fica em /consensus no site e não executa JSON como código. Python de upload continua isolado.
+
+18 regras OHLC iniciais; duas VWAP exigem volume e sessão UTC completa, sem fabricar zero. Quórum/conflito/%/períodos são explícitos; empate nunca favorece CALL. Análise não altera stake/limites ou planos. Falha local do consenso pausa só o ativo. Preservar janela fechada, NTP, atraso, capacidade e retomada existente.
+
+consensus_votes e a intenção de orders são commitados na mesma transação antes de comprar. Histórico/detalhes são read-only e filtrados por conta. Compra incerta nunca é reenviada. Pontuação deriva de liquidações por conta/versão e não afeta sinais/stake; empate não é perda. Backtest precisa histórico completo inclusive M1 acima de 500, causalidade, limite 2.000 janelas/30s e não pode ler scores do futuro. Não importar executor/credenciais/modelos/env/Telegram/retry da origem, nem apresentar seus resultados como lucro do usuário.

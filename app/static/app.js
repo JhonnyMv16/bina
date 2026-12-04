@@ -60,9 +60,9 @@ function renderStatus(s){
  if($('balanceAge'))$('balanceAge').textContent=s.last_balance_at?'Saldo consultado '+date(s.last_balance_at):'Saldo ainda não consultado';
  const locked=s.running||s.evaluating||s.unresolved>0;
  if($('limitsFields'))$('limitsFields').disabled=profile?.role!=='admin'||locked;
- if($('strategiesPage'))updateLibraryLock(s);
+ if($('strategiesPage'))updateLibraryLock(s);if($('consensusPage'))updateConsensusControls();
  if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}limitsMode=s.mode;limitsAccount=s.account;loaded=true}
- if($('trades')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));cell(tr,t.cycle_id||'Anterior');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
+ if($('trades')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));if(t.consensus_available){const key=viewKey,button=document.createElement('button');button.type='button';button.className='text-link';button.textContent='Conferir votos';button.addEventListener('click',()=>showOrderConsensus(t.id,key));tr.children[4].append(button);}cell(tr,t.cycle_id||'Anterior');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
  renderOperationalUI(s);report(s.report);
 }
@@ -167,6 +167,7 @@ async function initialize(){
   if(pathname==='/telegram'&&isAdmin)await loadTelegram(true);
   if(pathname==='/users'&&isAdmin)await loadUsers();
   if(pathname==='/strategies'&&isAdmin)await loadStrategies();
+  if(pathname==='/consensus'&&isAdmin)await loadConsensus();
   if(pathname==='/operations')await loadOperationEditor();
   await refresh();setInterval(refresh,5000);
  }catch(err){toast(err.message)}
@@ -219,7 +220,7 @@ function renderStrategies(){
  $('strategyCount').textContent=strategyCatalog.items.length+' estratégias';$('strategyRows').replaceChildren();$('strategyEmpty').hidden=!!items.length;
  for(const item of items){
   const card=document.createElement('article');card.className='strategy-tile';card.dataset.strategyId=item.id;
-  const head=document.createElement('div');head.className='strategy-tile-head';const format=document.createElement('span');format.className='format-tag format-'+item.format;format.textContent=({builtin:'INTEGRADA',json:'JSON',python:'PYTHON',ai:'IA'})[item.format]||item.format;
+  const head=document.createElement('div');head.className='strategy-tile-head';const format=document.createElement('span');format.className='format-tag format-'+item.format;format.textContent=({builtin:'INTEGRADA',json:'JSON',python:'PYTHON',ai:'IA',consensus:'CONSENSO'})[item.format]||item.format;
   const version=document.createElement('span');version.className='strategy-tile-version';version.textContent='v'+item.version;head.append(format,version);
   if(!item.builtin){
    const menu=document.createElement('details');menu.className='row-menu';const summary=document.createElement('summary');summary.textContent='•••';summary.setAttribute('aria-label','Opções de '+item.name);const options=document.createElement('div');options.className='row-menu-options';
@@ -300,3 +301,8 @@ $('previewAI')?.addEventListener('click',async()=>{
  try{const r=await api('ai/preview?account_key='+encodeURIComponent(key)+'&symbol='+encodeURIComponent(symbol),'POST',aiDraft());if(revision===aiFormRevision){const direction={CALL:'Alta (CALL)',PUT:'Baixa (PUT)',NONE:'Aguardar (NONE)'}[r.direction];showAITest('Análise recebida · '+direction,r.reason,aiProviders[r.provider].name+' · '+r.model+' · '+r.market.symbol+' · '+r.market.candle_count+' candles M1 · fechamento '+date(r.market.closed_at)+' · '+r.latency_ms+' ms. '+r.note);}else showAITest('Análise da seleção anterior','Os campos ou o ativo mudaram durante a consulta. Solicite outra análise para conferir a seleção atual.');$('aiStatus').textContent=r.calls_today+' / '+r.max_calls_day+' chamadas hoje. A prévia conta na cota.';}
  catch(err){showAITest('Não foi possível analisar',err.message,'Nenhuma entrada foi enviada. Confira a chave, a conexão da conta e os limites do provedor.',true)}finally{aiControls(false)}
 });
+
+async function showOrderConsensus(id,key){
+ try{const data=await api('orders/'+id+'/consensus?account_key='+encodeURIComponent(key)),dialog=$('orderConsensusDialog'),host=$('orderConsensusBody');host.replaceChildren();const heading=document.createElement('p');heading.textContent='Ordem '+data.order_id+' · '+data.strategy+' · v'+data.version;const reason=document.createElement('p');reason.textContent=data.analysis.reason;const list=document.createElement('ul');list.className='consensus-votes';for(const vote of data.analysis.votes){const li=document.createElement('li');li.textContent=(vote.name||vote.rule)+' · '+(vote.direction==='CALL'?'Alta':vote.direction==='PUT'?'Baixa':'Aguardar');list.append(li)}const note=document.createElement('small');note.textContent='Snapshot persistido antes da compra. Fechamento da vela: '+date(data.analysis.candle+data.analysis.timeframe_seconds)+'. Hash da estratégia: '+data.sha256;host.append(heading,reason,list,note);dialog.showModal()}catch(err){toast(err.message)}
+}
+$('closeOrderConsensus')?.addEventListener('click',()=>$('orderConsensusDialog').close());

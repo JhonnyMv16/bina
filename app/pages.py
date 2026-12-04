@@ -10,6 +10,7 @@ PAGES=(
     ('/operations','operations','Operações','Estratégias e contas independentes para cada moeda.',False,'Operação'),
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
     ('/limits','limits','Limites da conta','Controle quantas entradas e quanto dinheiro podem aguardar resultado juntos.',False,'Operação'),
+    ('/consensus','consensus','Motor de consenso','Combine estratégias técnicas e confira os votos de cada análise.',True,'Operação'),
     ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
     ('/history','history','Histórico de operações','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
@@ -25,7 +26,7 @@ PAGES=(
 PAGE_BY_PATH={row[0]:row for row in PAGES}
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def template(name):
     return (TEMPLATES/name).read_text(encoding='utf-8')
 

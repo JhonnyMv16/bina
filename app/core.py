@@ -123,6 +123,7 @@ class Journal:
           profit REAL, settled REAL, UNIQUE(account,symbol,candle));
         CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, created REAL NOT NULL, message TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, created REAL NOT NULL, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS consensus_votes(order_id INTEGER PRIMARY KEY,details TEXT NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS unique_contract ON orders(contract_id) WHERE contract_id IS NOT NULL;
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
@@ -180,11 +181,14 @@ class Journal:
             return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') AND account=? AND mode=? ORDER BY id",(self.account,self.mode))]
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
-    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0):
+    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0,analysis=None):
         strategy=strategy or {'id':'builtin:ema-rsi','name':'EMA + RSI integrada','version':'1','sha256':'builtin'}
         cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256,cycle_id)
             VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256'],cycle_id))
-        self.db.commit()  # journal BEFORE any buy request; survives process termination
+        if analysis is not None:
+            try:self.db.execute('INSERT INTO consensus_votes(order_id,details) VALUES(?,?)',(cur.lastrowid,json.dumps(analysis,allow_nan=False,separators=(',',':'))))
+            except Exception:self.db.rollback();raise
+        self.db.commit()  # intent AND vote snapshot BEFORE any buy request; survives termination
         return cur.lastrowid
 
     def update(self, order_id, **kwargs):
@@ -269,7 +273,7 @@ class Journal:
 
     def history(self, limit=100, offset=0):
         scope,params=self.scope()
-        return [dict(x) for x in self.db.execute('SELECT * FROM orders WHERE 1=1'+scope+' ORDER BY id DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
+        return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available FROM orders WHERE 1=1'+scope+' ORDER BY id DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
 
     def analytics(self, days=30, now=None):
         now=time.time() if now is None else now

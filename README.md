@@ -273,3 +273,10 @@ O feed Deriv integrado não fornece volume documentado; scripts que o exijam sã
 ## Groq e conferência da análise (3.7.1)
 
 A página Inteligência artificial inclui Groq, com chave criptografada separada e modelo inicial openai/gpt-oss-20b. Testar IA verifica conexão com dados artificiais; o painel recolhido Conferir análise com candles da corretora permite escolher uma operação de conta conectada e Analisar sem operar. Mostra direção, motivo e origem de 100 candles M1 fechados, sem salvar/habilitar/comprar. O plano gratuito tem cotas e depende do provedor; não há fallback pago. Veja [configuração, testes e limitações](docs/IA.md#groq-e-prévia-com-candles-da-corretora-371).
+
+
+## Motor de consenso baseado em binary_options_bot (3.8)
+
+Nova página **Motor de consenso**: crie pelo site perfis versionados combinando as 20 regras do catálogo ativo do [projeto de origem](https://github.com/alexisselorm/binary_options_bot). O padrão usa 18 regras OHLC, quatro votos e conflito em espera. Períodos, timeframe, histórico, regras e quórum são ajustáveis no painel; não exigem editar código/.env. Selecione o perfil por ativo em Operações. Os votos ficam visíveis nos detalhes e no Histórico; a pontuação retrospectiva é consultada por conta/versão.
+
+A integração adapta o núcleo técnico, preservando o executor seguro e as funcionalidades existentes do BINA. Não importa compra com retry, USD/vencimento fixos, volume artificial, martingale ou ML/RL desativado da origem. Não muda planos nem inicia entradas automaticamente. Veja [uso e diferenças](docs/CONSENSO.md), [auditoria](docs/AUDITORIA_BINARY_OPTIONS_BOT.md) e [licença MIT](THIRD_PARTY_NOTICES.md). Disponibilidade de código/backtests não comprova lucro.

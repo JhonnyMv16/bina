@@ -8,6 +8,7 @@ import time
 from .core import ema
 from .market_data import DataSpec,TIMEFRAMES
 from .python_strategy import PythonStrategy
+from .consensus import ConsensusStrategy
 from .ai_strategy import AI_ID,AIMarker,ai_metadata
 
 BUILTIN='builtin:ema-rsi'
@@ -130,6 +131,16 @@ class Strategy:
         return ('CALL' if call else 'PUT') if call!=put else None
 
 
+def parse_strategy(raw,kind):
+    if kind=='python':return PythonStrategy.parse(raw)
+    if kind=='consensus':return ConsensusStrategy.parse(raw)
+    if kind!='json':raise ValueError('Formato de estratégia inválido.')
+    # JSON exports from the dashboard remain importable, without executable code.
+    try:source=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=no_duplicates)
+    except (ValueError,UnicodeError,RecursionError):return Strategy.parse(raw)
+    return ConsensusStrategy.parse(raw) if isinstance(source,dict) and source.get('engine')=='alexis-consensus' else Strategy.parse(raw)
+
+
 class StrategyStore:
     def __init__(self,journal):
         self.journal=journal;self.db=journal.shared.db if journal.shared else journal.db
@@ -146,7 +157,7 @@ class StrategyStore:
         if identifier==AI_ID:return AIMarker()
         row=self.db.execute('SELECT source,sha256,kind FROM strategies WHERE id=?',(identifier,)).fetchone()
         if not row:raise ValueError('Estratégia não encontrada. Selecione uma estratégia válida.')
-        strategy=(PythonStrategy if row['kind']=='python' else Strategy).parse(row['source'].encode())
+        strategy=parse_strategy(row['source'].encode(),row['kind'])
         if strategy.sha!=row['sha256']:raise ValueError('Integridade do script inválida. Operação bloqueada.')
         return strategy
 
@@ -161,8 +172,8 @@ class StrategyStore:
         return [self.metadata(BUILTIN,config)]+[{**self.metadata(row['id'],config),'created':row['created']} for row in self.db.execute('SELECT id,created FROM strategies ORDER BY created DESC')]+[self.metadata(AI_ID,config)]
 
     def add(self,raw,kind='json'):
-        if kind not in ('json','python'):raise ValueError('Formato de estratégia inválido.')
-        strategy=(PythonStrategy if kind=='python' else Strategy).parse(raw)
+        if kind not in ('json','python','consensus'):raise ValueError('Formato de estratégia inválido.')
+        strategy=parse_strategy(raw,kind);kind=strategy.kind
         if self.db.execute('SELECT 1 FROM strategies WHERE sha256=?',(strategy.sha,)).fetchone():raise ValueError('Esse script já foi cadastrado.')
         for row in self.db.execute('SELECT id FROM strategies').fetchall():
             existing=self.get(row['id']).source

@@ -81,3 +81,8 @@ As operações gravam a identificação da estratégia antes de enviar a compra.
 Ao gerar um script, leia este documento e `estrategia_base.json`. Gere somente JSON válido, mantendo `schema_version:1`, todas as chaves obrigatórias e apenas operadores/indicadores descritos. Não invente código Python, URLs de dados externos ou novos tipos de indicadores dentro do JSON. Se a estratégia precisar de algo fora da gramática, será necessária uma alteração validada em `app/strategies.py`, não apenas um upload.
 
 Contextos de outros timeframes e requisitos de volume pertencem ao protocolo Python 2, documentado em docs/OHLCV.md; a gramática JSON não foi ampliada com filtros implícitos.
+
+
+## Perfis de consenso (3.8)
+
+O Motor de consenso exporta JSON próprio com engine=alexis-consensus, engine_revision=1.0.0 e origin_commit fixo. A Biblioteca reconhece esse discriminador e valida pelo schema específico em app/consensus.py, sem executar código. Não confunda com o schema_version=1 de indicadores acima: essa gramática continua igual. Crie/edite os perfis pelo site; regras, dados, versão e limitações estão em docs/CONSENSO.md.

@@ -50,3 +50,14 @@ Regressões com API Groq interceptada verificam o protocolo Chat Completions, ch
 Testes HTTP da prévia validam seleção explícita, admin/CSRF, candle aberto descartado, volume não presumido, histórico insuficiente/com lacunas/antigo, relógio, saúde da conexão e ausência de chamada à IA quando dados são inválidos. A prévia retorna motivo/evidências sem salvar, iniciar ou comprar e compartilha cooldown/cota. O navegador testa selecionar Groq, modelo/chave/link, diagnóstico e prévia com APIs interceptadas em desktop/celular.
 
 Não houve acesso à VPS, chave Groq fornecida, consulta autenticada ao provedor, ordem ou Telegram real. Portanto, não se declara confirmação autenticada da análise na instalação do usuário nem rentabilidade. O painel permite completar essa conferência com a própria chave e dados da corretora, sem entradas. Confira a execução do commit em Actions.
+
+
+## Revisão 3.8 — núcleo de consenso
+
+Novos testes verificam o catálogo ativo de 20 regras e default OHLC sem volume fabricado, fórmulas em série aritmética de referência, direções, reversão/rompimento, quórum e conflitos, abstenções/% e dados insuficientes/inválidos. Configurações desconhecidas/incompatíveis são rejeitadas; export/import, revisão, SHA e reabertura preservam versões.
+
+A execução simulada confirma que intenção/votos estão persistidos antes de buy, falha do snapshot faz rollback, confirmação perdida preserva uncertain sem retry, M15 recebe candles nativos, vencimento continua configurado pelo usuário e falha local não para outros pares. Scores isolam conta/versão e não contam empate como perda. Testes HTTP cobrem admin/CSRF, guardas de edição, ausência de início ao salvar, consulta de votos no escopo da conta, janela M1 de 2.000 e backtest M15 causal.
+
+O navegador testa a página nova, regras/períodos/versionamento/aviso de volume, histórico sem amostra, ausência de chamadas de início e votos no Histórico; APIs e contas são interceptadas. Capturas são dados controlados de interface, não resultados financeiros. O CI mantém regressões anteriores, sintaxe, builds e serviços isolados. Consulte o resultado do commit em Actions.
+
+Não foi executado o programa externo com credenciais, instalado seu conjunto de dependências, carregado modelo serializado, feito login/ordem demo/real, chamada de IA ou Telegram real. Não se declara reprodução de seus backtests, equivalência bit a bit com pandas_ta/TA-Lib, lucro ou melhoria comprovada de acertos. A auditoria registra limites e diferenças. A migração é aditiva e planos/credenciais/ciclos permanecem.
