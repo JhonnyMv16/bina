@@ -61,6 +61,10 @@ class GroqTests(unittest.IsolatedAsyncioTestCase):
             self.ai.save(AIInput(provider='gemini',model='gemini-3.5-flash-lite',api_key='google-secret'))
             self.ai.save(AIInput(provider='groq',model=MODEL));network.assert_not_called()
         self.assertEqual(self.ai.vault.decrypt(self.ai.config()['key_encrypted']),'groq-test-secret')
+        metadata=ai_metadata(self.j);self.assertIn('Groq',metadata['name']);self.assertEqual(metadata['provider'],'groq');self.assertEqual(metadata['model'],MODEL)
+        expected=dict(provider='groq',model=MODEL,prompt=self.ai.config()['prompt'],window=100,protocol=2)
+        import hashlib
+        self.assertEqual(metadata['sha256'],hashlib.sha256(json.dumps(expected,sort_keys=True).encode()).hexdigest())
         self.assertNotIn('secret',json.dumps(self.ai.public()))
         with self.assertRaises(ValueError):self.ai.resolve_config(AIInput(provider='gemini',model='gemini-bad/path'))
     async def test_groq_rejects_incomplete_refusals_tool_calls_and_invalid_schema(self):
@@ -114,6 +118,13 @@ class PreviewApiTests(unittest.TestCase):
         self.clock.stop();self.resolve.stop();self.c.__exit__(None,None,None)
         for p in reversed(self.patches):p.stop()
         self.tmp.cleanup()
+    def test_saved_groq_is_visible_in_operation_catalog_without_changing_ai_id(self):
+        response=self.c.put('/api/ai',headers=self.h,json={**self.body,'enabled':True})
+        self.assertEqual(response.status_code,200,response.text)
+        catalog=self.c.get('/api/strategies').json()['items'];ai=next(x for x in catalog if x['id']=='builtin:ai')
+        self.assertIn('Análise por IA · Groq',ai['name']);self.assertEqual(ai['provider'],'groq')
+        self.assertEqual(ai['model'],MODEL);self.assertTrue(ai['enabled']);self.assertTrue(ai['key_configured'])
+        self.e.broker.buy.assert_not_called();self.e.start.assert_not_called()
     def test_preview_filters_open_candle_and_never_starts_or_buys(self):
         self.e.running=True
         with patch.object(self.main.app.state.ai,'request_direction',new=AsyncMock(return_value={'direction':'CALL','reason':'Prévia simulada'})) as ai:

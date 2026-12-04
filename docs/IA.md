@@ -69,3 +69,8 @@ Referências oficiais consultadas em 04/12/2026:
 - https://console.groq.com/docs/models
 - https://console.groq.com/docs/reasoning
 - https://console.groq.com/docs/rate-limits
+
+
+## Seleção em Operações (3.7.2)
+
+Groq é provedor da estratégia única Análise por IA. Selecione Groq, cadastre a chave, marque Habilitar e clique Salvar alterações; Testar IA e a prévia não persistem o rascunho. Em Operações, a lista passa a mostrar Análise por IA · Groq · modelo. O catálogo é atualizado ao abrir Nova operação/Editar, incluindo alterações salvas em outra aba. Ao escolher IA, um aviso identifica o provedor e indica a configuração pendente. O provedor salvo é compartilhado pelas operações de IA; não há instâncias independentes por provedor nessa lista. Scripts Python/JSON continuam separados. Esta correção altera rótulos/metadados públicos e consulta do catálogo, sem alterar o ID builtin:ai, hash, ciclos, ordens ou habilitar entradas.

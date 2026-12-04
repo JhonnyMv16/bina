@@ -1,6 +1,7 @@
 "use strict";
 let operationsDirty=false,operationDraftMode=null,operationDraftAccount='',operationChoices=[],operationSymbols=[],editingSymbol=null,editingKey='';
 const pairRequests=new Set();
+let assetEditorLoading=false;
 let currencyRevision=0,currencyCatalogKey='';
 function populateSymbols(select,current=''){
  select.replaceChildren();select.append(new Option('Escolha uma moeda',''));
@@ -26,11 +27,14 @@ async function loadOperationEditor(){
  await loadCurrencies();fillAccountSelect('assetAccount',true);fillAccountSelect('resumeAccount');
 }
 function draftAccount(){return fleet.accounts.find(c=>c.key===$('assetAccount')?.value)}
-function openAssetEditor(asset=null,account=null){
+async function openAssetEditor(asset=null,account=null){
+ if(assetEditorLoading)return;assetEditorLoading=true;
+ try{if(profile.role==='admin')operationChoices=(await api('strategies')).items;
  clearFormError('assetError',$('operationPlanForm'));editingSymbol=asset?.symbol||null;editingKey=account?.key||'';
  $('assetEditorTitle').textContent=asset?'Editar operação':'Nova operação';$('saveAsset').textContent=asset?'Salvar alterações':'Adicionar operação';
  fillAccountSelect('assetAccount',true);$('assetAccount').value=editingKey;$('assetAccount').disabled=!!asset;
  $('assetsEditor').replaceChildren();appendAsset(asset||{});operationsDirty=false;updateDraftNote();$('assetDialog').showModal();if(account)loadCurrencies(account.key);
+ }catch(err){toast(err.message)}finally{assetEditorLoading=false}
 }
 function updateDraftNote(){
  if(!$('assetsEditor'))return;const c=draftAccount();operationDraftMode=c?.mode;operationDraftAccount=c?.account||'';
@@ -48,10 +52,14 @@ function appendAsset(asset={}){
  function field(title,name,type,value){const label=document.createElement('label');label.textContent=title;const input=document.createElement('input');input.name=name;input.type=type;input.value=value;input.required=true;label.append(input);return{label,input}}
  const symbolLabel=document.createElement('label');symbolLabel.textContent='Moeda na corretora';const symbolSelect=document.createElement('select');symbolSelect.name='symbol';symbolSelect.required=true;populateSymbols(symbolSelect,asset.symbol||'');symbolSelect.disabled=!!editingSymbol;symbolLabel.append(symbolSelect);grid.append(symbolLabel);
  const label=document.createElement('label');label.textContent='Estratégia deste par';const choice=document.createElement('select');choice.name='strategy_id';choice.required=true;choice.append(new Option('Escolha uma estratégia',''));for(const item of operationChoices)choice.append(new Option(item.name+' · v'+item.version,item.id));choice.value=asset.strategy_id||'';label.append(choice);grid.append(label);
+ const aiHint=document.createElement('p');aiHint.className='subtle';aiHint.id='assetAIHint';choice.setAttribute('aria-describedby',aiHint.id);
+ function updateAIHint(){const selected=operationChoices.find(i=>i.id===choice.value);aiHint.hidden=selected?.format!=='ai';if(aiHint.hidden)return;const configured=selected.provider_name||selected.provider||'o provedor salvo';aiHint.replaceChildren(document.createTextNode('Usa '+configured+' configurado em Inteligência artificial. '+(selected.enabled&&selected.key_configured?'':'Salve a chave e habilite a IA antes de iniciar. ')));const link=document.createElement('a');link.href='/ai';link.textContent='Configurar IA';aiHint.append(link);}
+ choice.addEventListener('change',updateAIHint);updateAIHint();
+
  const stake=field('Valor por entrada','stake','number',asset.stake??1);stake.input.min='.35';stake.input.max='100';stake.input.step='.01';grid.append(stake.label);
  const duration=field('Vencimento (minutos)','duration_minutes','number',asset.duration_minutes??15);duration.input.min='1';duration.input.max='60';grid.append(duration.label);
  const target=field('Meta de lucro deste par','profit_target','number',asset.profit_target??5);target.input.min='.01';target.input.max='10000';target.input.step='.01';grid.append(target.label);
- const loss=field('Perda máxima líquida deste par','max_loss','number',asset.max_loss??5);loss.input.min='.35';loss.input.max='10000';loss.input.step='.01';grid.append(loss.label);card.append(grid);
+ const loss=field('Perda máxima líquida deste par','max_loss','number',asset.max_loss??5);loss.input.min='.35';loss.input.max='10000';loss.input.step='.01';grid.append(loss.label);card.append(grid,aiHint);
 
  const advanced=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Ajustes da estratégia EMA integrada';advanced.append(summary);const fast=field('EMA rápida','fast','number',asset.fast??9),slow=field('EMA lenta','slow','number',asset.slow??21);fast.input.min='2';fast.input.max='50';slow.input.min='3';slow.input.max='100';advanced.append(fast.label,slow.label);advanced.hidden=choice.value!=='builtin:ema-rsi';choice.addEventListener('change',()=>{advanced.hidden=choice.value!=='builtin:ema-rsi'});
  const risk=document.createElement('details'),riskTitle=document.createElement('summary');riskTitle.textContent='Configurações avançadas';risk.append(riskTitle);const riskGrid=document.createElement('div');riskGrid.className='asset-grid';

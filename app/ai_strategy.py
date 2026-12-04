@@ -28,7 +28,9 @@ class AIMarker:
 def ai_metadata(journal):
     c=journal.integration('ai',{})
     public=dict(provider=c.get('provider','openai'),model=c.get('model','gpt-6.2-sol'),prompt=c.get('prompt',DEFAULT_PROMPT),window=100,protocol=2)
-    return dict(id=AI_ID,name='Análise por IA · '+public['model'],version='1',
+    provider_name={'groq':'Groq','gemini':'Google Gemini','openai':'OpenAI'}.get(public['provider'],'IA')
+    return dict(id=AI_ID,name='Análise por IA · '+provider_name+' · '+public['model'],version='1',
+        provider=public['provider'],provider_name=provider_name,model=public['model'],enabled=bool(c.get('enabled')),key_configured=bool(c.get('key_encrypted')),
         sha256=hashlib.sha256(json.dumps(public,sort_keys=True).encode()).hexdigest(),builtin=True,
         format='ai',required_candles=100,description='Direção experimental sugerida por IA; limites e compras continuam sob controle do BINA.')
 
