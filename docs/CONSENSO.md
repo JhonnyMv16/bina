@@ -1,4 +1,6 @@
-# Motor de consenso — BINA 3.8
+# Motor de consenso — adaptação 1.0.0
+
+O BINA 3.9 também oferece o modo Original. Leia [controles e compatibilidade](CONTROLES_3_9.md); as descrições matemáticas abaixo são da adaptação 1.0.0.
 
 Integração adaptada de [alexisselorm/binary_options_bot](https://github.com/alexisselorm/binary_options_bot), commit `a3c79c4ef3e3a5381c1b9479f608ff21cab8d8a7`, sob licença MIT. Leia a [auditoria](AUDITORIA_BINARY_OPTIONS_BOT.md) e o [aviso de licença](../THIRD_PARTY_NOTICES.md).
 
@@ -12,7 +14,7 @@ Integração adaptada de [alexisselorm/binary_options_bot](https://github.com/al
 6. Abra os detalhes da moeda para conferir cada voto. Em **Histórico**, **Conferir votos** mostra o snapshot que foi persistido antes de comprar.
 7. Em **Motor de consenso → Histórico das regras participantes**, escolha perfil e conta para conferir pontuações derivadas de liquidações reais registradas nessa instalação.
 
-**Criar nova versão** carrega uma configuração existente e sugere incrementar o patch da versão. A versão anterior, suas associações e ordens não são reescritas. Salvar versão exige análises paradas, sem contratos/avaliações/compra incerta, conforme as guardas da Biblioteca. Consulta/configuração do rascunho não inicia nada. Para remover uma versão sem uso, use a Biblioteca.
+**Criar nova versão** carrega uma configuração existente e sugere incrementar o patch da versão. A versão anterior, suas associações e ordens não são reescritas. Criar uma nova versão imutável não exige parar outras análises. Trocar o perfil de um ativo exige pausá-lo e aguardar seu contrato. Consulta/configuração do rascunho não inicia nada. Para remover uma versão sem uso, use a Biblioteca.
 
 O perfil é escolhido por ativo. Não existe uma seleção global que troque estratégias ou valores dos planos já salvos. Consenso técnico não usa API de IA e não gera consultas Groq/Gemini/OpenAI. Essas opções continuam disponíveis separadamente como Análise por IA.
 

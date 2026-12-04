@@ -1,6 +1,7 @@
 """Explicit assignments and cycle limits for account-scoped pairs; shared account capacity."""
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from pydantic_core import PydanticCustomError
+from decimal import Decimal,ROUND_HALF_UP
 from .validation import CapacityConflict
 from .core import Settings
 from .strategies import BUILTIN
@@ -16,6 +17,9 @@ class AssetOperation(BaseModel):
     fast:int=Field(default=9,ge=2,le=50)
     slow:int=Field(default=21,ge=3,le=100)
     enabled:bool=True
+    martingale_enabled:bool=False
+    martingale_multiplier:float=Field(default=2,gt=1,le=5)
+    martingale_steps:int=Field(default=2,ge=1,le=5)
     profit_target:float=Field(default=5,gt=0,le=10000)
     max_loss:float=Field(default=5,ge=.35,le=10000)
     max_trades:int=Field(default=10,ge=1,le=500)
@@ -30,10 +34,15 @@ class AssetOperation(BaseModel):
         if len(self.allowed_hours)!=len(set(self.allowed_hours)) or any(h<0 or h>23 for h in self.allowed_hours):raise PydanticCustomError('asset_hours','Use horas únicas de 0 a 23.')
         if self.fast>=self.slow:raise PydanticCustomError('asset_ema_order','EMA rápida deve ser menor que a lenta.')
         return self
-    def config(self,limits):
-        if self.stake>limits.max_open_stake:raise CapacityConflict(self.symbol,self.stake,limits.max_open_stake)
-        values=limits.model_dump();values.update(self.model_dump(exclude={'strategy_id','enabled','profit_target','max_loss'}))
-        values.update(daily_loss_limit=self.max_loss,daily_profit_limit=self.profit_target)
+    def sizing(self,consecutive_losses=0):
+        level=min(max(0,int(consecutive_losses)),self.martingale_steps) if self.martingale_enabled else 0
+        amount=self.stake if not level else float((Decimal(str(self.stake))*Decimal(str(self.martingale_multiplier))**level).quantize(Decimal('.01'),rounding=ROUND_HALF_UP))
+        return dict(base_stake=self.stake,next_stake=amount,martingale_step=level,martingale_enabled=self.martingale_enabled)
+    def config(self,limits,stake_override=None):
+        stake=self.stake if stake_override is None else stake_override
+        if stake>limits.max_open_stake:raise CapacityConflict(self.symbol,stake,limits.max_open_stake)
+        values=limits.model_dump();values.update(self.model_dump(exclude={'strategy_id','enabled','profit_target','max_loss','martingale_enabled','martingale_multiplier','martingale_steps'}))
+        values.update(stake=stake,daily_loss_limit=self.max_loss,daily_profit_limit=self.profit_target)
         return Settings.model_validate(values)
 
 class OperationPlan(BaseModel):

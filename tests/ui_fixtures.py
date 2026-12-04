@@ -31,4 +31,6 @@ for role in ('admin','operator'):
     for path,_,_,_,restricted,_ in PAGES:
         if restricted and role!='admin':continue
         dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root,html=render_page(path,role)))
+for role in ('admin','operator'):
+    html=render_page('/entry',role);dom=DOM();dom.feed(html);fixtures.append(dict(path='/entry',role=role,tree=dom.root,html=html))
 print(json.dumps(dict(consensus=consensus_catalog(),brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

@@ -30,3 +30,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+
+## Reference technical engine (3.9)
+
+`reference_engine/trading/tecnhical_analysis_strategies.py` is an unmodified copy from the source commit above. `reference_engine/collector.py` contains the original `collect_rule_signals` function. Direction-only confidence shim and IPC wrapper are BINA integration code. Historical pandas_ta dependency is MIT, from https://github.com/crypticorn-ai/pandas-ta-classic/tree/b465491f226d9e07fffd4e59cd0affc9284521ca (license distributed in its package). Dependencies/environment and original limitations are documented in docs/CONTROLES_3_9.md.

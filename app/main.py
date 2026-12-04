@@ -9,6 +9,7 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import date,datetime,timedelta
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,Form,Query,Path as APIPath
@@ -20,7 +21,7 @@ from .broker import Deriv,BrokerError,BrokerTransportError
 from .brokers import registry as broker_registry
 from .brokers.catalog import CATALOG
 from .browser_sessions import BrowserSessions,routes as browser_routes
-from .core import Journal,Settings,parse_csv,backtest
+from .core import Journal,Settings,parse_csv,backtest,TZ
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
@@ -136,7 +137,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.8.0'}
+async def health():return {'ok':True,'version':'3.9.0'}
 
 
 @app.get('/login')
@@ -155,6 +156,7 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/limits')
 @app.get('/consensus')
 @app.get('/strategies')
+@app.get('/entry')
 @app.get('/history')
 @app.get('/analytics')
 @app.get('/backtest')
@@ -236,7 +238,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.8.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.9.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -624,6 +626,59 @@ async def delete_operation(symbol:str,mode:Literal['demo','real']=Query(...),acc
     return await operation_plan(account_key)
 
 
+class BatchTarget(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    account_key:str=Field(max_length=64)
+    mode:Literal['demo','real']
+    account:str=Field(max_length=80)
+    symbol:str=Field(pattern=r'^\w{2,30}$')
+
+class OperationBatch(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    action:Literal['start','stop']
+    targets:list[BatchTarget]=Field(min_length=1,max_length=2000)
+    confirm_real:bool=False
+
+@app.post('/api/operations/batch')
+async def operation_batch(data:OperationBatch,user=Depends(authenticated)):
+    results=[];groups={};seen=set()
+    for target in data.targets:
+        identity=(target.account_key,target.symbol)
+        if identity in seen:continue
+        seen.add(identity);item={**target.model_dump(),'ok':False};results.append(item)
+        try:
+            e=app.state.fleet.resolve(target.account_key);check_operation_context(e,target.mode,target.account);asset=e.operations.asset(target.symbol)
+            if data.action=='stop':
+                await e.stop_pair(target.symbol);item.update(ok=True,status='stopped');continue
+            if target.mode=='real' and not data.confirm_real:raise ValueError('Confirme o início em conta real para as operações selecionadas.')
+            if not asset.enabled:raise ValueError('Operação desabilitada; habilite no cadastro antes de iniciar.')
+            if e.is_active(target.symbol):item.update(ok=True,status='already_running');continue
+            if e.cycles.status(asset)['stopped']:raise ValueError('Ciclo encerrado pelos limites. Use Novo ciclo individualmente; início em lote não zera limites.')
+            group=groups.setdefault(target.account_key,{'engine':e,'targets':[],'expected':{},'generation':e.stop_generation,'tokens':{}})
+            group['targets'].append((target,item));group['expected'][asset.symbol]=asset.model_dump();group['tokens'][asset.symbol]=e.pair_stop_generation.get(asset.symbol,0)
+        except (ValueError,BrokerError) as exc:item.update(status='failed',message=str(exc))
+    for group in groups.values():
+        e=group['engine'];targets=group['targets'];symbols=[t.symbol for t,_ in targets];first=targets[0][0]
+        token=(group['generation'],sum(group['tokens'].values()))
+        try:
+            async with e.gate:
+                check_operation_context(e,first.mode,first.account)
+                if token!=(e.stop_generation,sum(e.pair_stop_generation.get(s,0) for s in symbols)):raise ValueError('Início em lote cancelado por uma parada mais recente.')
+                if e.evaluating:raise ValueError('Aguarde a avaliação histórica desta conta.')
+                if not e.connected:
+                    await e.broker.open();e.reconnect_needed=False;e.last_heartbeat=0;e.contract_checks.clear();e.journal.currency=e.broker.currency;save_account_currency(e)
+            await e.start(data.confirm_real,expected=(first.mode,first.account),symbols=symbols,stop_token=token,expected_assets=group['expected'])
+            for target,item in targets:item.update(ok=e.is_active(target.symbol),status='started' if e.is_active(target.symbol) else 'failed',message='' if e.is_active(target.symbol) else 'Não iniciada; confira os limites e o estado do par.')
+        except (ValueError,BrokerError) as exc:
+            for _,item in targets:item.update(status='failed',message=str(exc))
+        except Exception:
+            for target,item in targets:
+                try:await e.stop_pair(target.symbol)
+                except Exception:pass
+                item.update(status='failed',message='Falha ao concluir o início. Entradas destes pares foram interrompidas; confira a conta.')
+    return {'ok':all(i['ok'] for i in results),'results':results,'succeeded':sum(i['ok'] for i in results),'failed':sum(not i['ok'] for i in results)}
+
+
 @app.post('/api/operations/{symbol}/start')
 async def start_operation(symbol:str,data:CycleRestartInput,mode:Literal['demo','real']=Query(...),account:str=Query('',max_length=80),user=Depends(authenticated),account_key:str=Query('',max_length=64)):
     e=app.state.fleet.resolve(account_key);check_operation_context(e,mode,account)
@@ -740,7 +795,6 @@ async def consensus_config():
 async def consensus_create(data:ConsensusInput,user=Depends(administrator)):
     e=app.state.engine
     async with e.gate:
-        strategy_idle(e)
         item=e.strategies.add(ConsensusStrategy(data).text.encode(),'consensus')
         e.journal.log('Perfil de consenso '+item['name']+' v'+item['version']+' criado por '+user['username']+'. Nenhuma operação iniciada.')
     return item
@@ -807,6 +861,30 @@ async def analytics(days:int=Query(default=30,ge=1,le=365),account_key:str=Query
 @app.get('/api/orders',dependencies=[Depends(authenticated)])
 async def orders(limit:int=Query(100,ge=1,le=200),offset:int=Query(0,ge=0),account_key:str=Query('',max_length=64)):
     return app.state.fleet.resolve(account_key).journal.history(limit,offset)
+
+
+@app.get('/api/history',dependencies=[Depends(authenticated)])
+async def detailed_history(limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge=0),date_from:date|None=None,date_to:date|None=None,
+    status:Literal['pending','open','uncertain','rejected','settled']|None=None,symbol:str|None=Query(None,max_length=30),account_key:str=Query('',max_length=64)):
+    if date_to==date.max:raise ValueError('Escolha uma data final anterior ao ano 9999.')
+    if date_from and date_to and date_to<date_from:raise ValueError('A data final deve ser igual ou posterior à inicial.')
+    start=datetime.combine(date_from,datetime.min.time(),tzinfo=TZ).timestamp() if date_from else None
+    end=datetime.combine(date_to+timedelta(days=1),datetime.min.time(),tzinfo=TZ).timestamp() if date_to else None
+    journal=app.state.fleet.resolve(account_key).journal;filters=dict(start=start,end=end,status=status,symbol=symbol or None)
+    return dict(items=journal.history(limit,offset,**filters),total=journal.history(count_only=True,**filters),limit=limit,offset=offset,timezone='America/Bahia')
+
+
+@app.get('/api/orders/{order_id}',dependencies=[Depends(authenticated)])
+async def detailed_order(order_id:int=APIPath(...,ge=1,le=9223372036854775807),account_key:str=Query('',max_length=64)):
+    journal=app.state.fleet.resolve(account_key).journal;scope,params=journal.scope()
+    row=journal.db.execute('SELECT * FROM orders WHERE id=?'+scope,(order_id,*params)).fetchone()
+    if not row:raise HTTPException(404,'Entrada não encontrada nesta conta.')
+    result=dict(row)
+    try:result['execution_details']=json.loads(result.get('execution_details') or '{}')
+    except (ValueError,TypeError):result['execution_details']={}
+    vote=journal.db.execute('SELECT details FROM consensus_votes WHERE order_id=?',(order_id,)).fetchone()
+    result['consensus']=json.loads(vote['details']) if vote else None;result['timezone']='America/Bahia'
+    return result
 
 
 @app.get('/api/orders/{order_id}/consensus',dependencies=[Depends(authenticated)])
@@ -878,7 +956,7 @@ async def test(file:UploadFile=File(...),symbol:str=Form(...),payout:float=Form(
                     if spec.volume!='none':raise
                     return None
                 return custom.signal(base,settings,market) if getattr(custom,'kind','json')=='python' else custom.signal(base,settings)
-        work=asyncio.create_task(asyncio.to_thread(backtest,rows,config,payout,decision,warmup,history_limit))
+        work=asyncio.create_task(asyncio.to_thread(backtest,rows,config,payout,decision,warmup,history_limit,asset.sizing if asset.martingale_enabled else None))
         try:report=await asyncio.shield(work)
         except asyncio.CancelledError:
             await work

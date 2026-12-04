@@ -46,6 +46,7 @@ function updateOperationControls(){
  $('operationFields').disabled=profile?.role!=='admin';
  $('saveAsset').disabled=!c||(!editingSymbol&&currencyCatalogKey!==c.key)||c.evaluating||c.exposure.uncertain||!!target?.active||!!target?.cycle.open_count||(!editingSymbol&&c.operations.length>=fleet.max_assets);
 }
+const selectedOperations=new Set();let bulkStarting=false;
 function draftChanged(){operationsDirty=true;updateDraftNote()}
 function appendAsset(asset={}){
  const card=document.createElement('article');card.className='asset-config';const grid=document.createElement('div');grid.className='asset-grid';
@@ -60,6 +61,8 @@ function appendAsset(asset={}){
  const duration=field('Vencimento (minutos)','duration_minutes','number',asset.duration_minutes??15);duration.input.min='1';duration.input.max='60';grid.append(duration.label);
  const target=field('Meta de lucro deste par','profit_target','number',asset.profit_target??5);target.input.min='.01';target.input.max='10000';target.input.step='.01';grid.append(target.label);
  const loss=field('Perda máxima líquida deste par','max_loss','number',asset.max_loss??5);loss.input.min='.35';loss.input.max='10000';loss.input.step='.01';grid.append(loss.label);card.append(grid,aiHint);
+ const mg=document.createElement('details'),mgTitle=document.createElement('summary');mgTitle.textContent='Martingale após perda · opcional';mg.append(mgTitle);const mgLabel=document.createElement('label');mgLabel.className='check';const mgEnabled=document.createElement('input');mgEnabled.type='checkbox';mgEnabled.name='martingale_enabled';mgEnabled.checked=asset.martingale_enabled??false;mgLabel.append(mgEnabled,document.createTextNode('Ativar aumento da entrada após perda'));mg.append(mgLabel);
+ const multiplier=field('Multiplicador','martingale_multiplier','number',asset.martingale_multiplier??2),steps=field('Máximo de níveis','martingale_steps','number',asset.martingale_steps??2);multiplier.input.min='1.01';multiplier.input.max='5';multiplier.input.step='.01';steps.input.min='1';steps.input.max='5';const mgGrid=document.createElement('div');mgGrid.className='asset-grid';mgGrid.append(multiplier.label,steps.label);const mgNote=document.createElement('p');mgNote.className='subtle';mg.append(mgGrid,mgNote);function mgPreview(){mgGrid.hidden=!mgEnabled.checked;mgNote.textContent=mgEnabled.checked?'Sequência: '+Array.from({length:Math.min(5,Number(steps.input.value))+1},(_,i)=>money(Number(stake.input.value)*Number(multiplier.input.value)**i)).join(' → ')+'. Após o último nível, mantém o valor. Ganho ou empate reinicia. Não garante recuperação; os limites continuam bloqueando entradas.':'Desativado: todas as entradas usam o valor base.'}for(const el of [mgEnabled,multiplier.input,steps.input,stake.input])el.addEventListener('input',mgPreview);mgPreview();card.append(mg);
 
  const advanced=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Ajustes da estratégia EMA integrada';advanced.append(summary);const fast=field('EMA rápida','fast','number',asset.fast??9),slow=field('EMA lenta','slow','number',asset.slow??21);fast.input.min='2';fast.input.max='50';slow.input.min='3';slow.input.max='100';advanced.append(fast.label,slow.label);advanced.hidden=choice.value!=='builtin:ema-rsi';choice.addEventListener('change',()=>{advanced.hidden=choice.value!=='builtin:ema-rsi'});
  const risk=document.createElement('details'),riskTitle=document.createElement('summary');riskTitle.textContent='Configurações avançadas';risk.append(riskTitle);const riskGrid=document.createElement('div');riskGrid.className='asset-grid';
@@ -93,8 +96,8 @@ function renderSavedOperations(){
   const row=document.createElement('article');row.className='operation-row';row.dataset.operationKey=c.key+':'+a.symbol;const previous=expanded.get(row.dataset.operationKey);
   const primary=document.createElement('div');primary.className='operation-identity';
   const icon=document.createElement('span');icon.className='asset-avatar';icon.textContent=name.replace('/','').slice(0,2);
-  const titles=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');title.textContent=name;info.textContent=(c.mode==='real'?'Real':'Demo')+' · '+c.account;info.className=c.mode==='real'?'account-real':'';titles.append(title,info);primary.append(icon,titles);
-  const strategy=document.createElement('div');strategy.className='operation-strategy';const strategyName=document.createElement('strong'),terms=document.createElement('small');strategyName.textContent=a.strategy.name;terms.textContent=money(a.stake)+' '+(c.currency||'')+' / entrada · '+a.duration_minutes+' min';strategy.append(strategyName,terms);
+  const titles=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');title.textContent=name;info.textContent=(c.mode==='real'?'Real':'Demo')+' · '+c.account;info.className=c.mode==='real'?'account-real':'';titles.append(title,info);const select=document.createElement('input');select.type='checkbox';select.className='operation-select';select.setAttribute('aria-label','Selecionar '+name+' na conta '+c.account);select.checked=selectedOperations.has(row.dataset.operationKey);select.addEventListener('change',()=>{if(select.checked)selectedOperations.add(row.dataset.operationKey);else selectedOperations.delete(row.dataset.operationKey);updateBulkCount()});primary.append(select,icon,titles);
+  const strategy=document.createElement('div');strategy.className='operation-strategy';const strategyName=document.createElement('strong'),terms=document.createElement('small');strategyName.textContent=a.strategy.name;terms.textContent=money(a.stake)+' '+(c.currency||'')+' / entrada · '+a.duration_minutes+' min';if(a.martingale_enabled)terms.textContent+=' · MG '+(a.cycle.martingale_step??0)+' · próxima '+money(a.cycle.next_stake??a.stake);strategy.append(strategyName,terms);
   const result=document.createElement('div');result.className='operation-result';const pnl=document.createElement('strong'),progress=document.createElement('small');pnl.textContent=(a.cycle.pnl>0?'+':'')+money(a.cycle.pnl)+' '+(c.currency||'');pnl.className=a.cycle.pnl<0?'negative':'positive';progress.textContent=a.cycle.trades+' entradas · meta '+money(a.profit_target);result.append(pnl,progress);
   const status=document.createElement('span');status.className='pill '+(a.active?'status-active':a.cycle.stopped?'status-warning':'');status.textContent=a.active?'Analisando':a.cycle.stopped?'Limite atingido':'Parada';
   const controls=document.createElement('div');controls.className='operation-controls';
@@ -115,6 +118,7 @@ function renderSavedOperations(){
   if(options.children.length){menu.append(options);controls.append(menu)}
   row.append(primary,strategy,result,status,controls,detail);host.append(row);
  }
+ updateBulkCount();
  if(!count){const empty=document.createElement('div');empty.className='empty-state';const title=document.createElement('h3'),note=document.createElement('p');title.textContent=query?'Nenhuma operação encontrada':'Seu centro de operações está pronto';note.textContent=fleet.accounts.length?'Adicione uma moeda, escolha a conta e a estratégia. Você inicia quando quiser.':'Conecte uma conta em Multicontas para cadastrar sua primeira operação.';empty.append(title,note);host.append(empty)}
 }
 function renderEconomicCalendar(data){
@@ -158,3 +162,16 @@ $('reconnectionForm')?.addEventListener('change',()=>{$('reconnectionForm').data
 $('reconnectionForm')?.addEventListener('submit',async e=>{e.preventDefault();const c=fleet.accounts.find(x=>x.key===$('resumeAccount').value);if(!c)return;try{await api('reconnection?account_key='+c.key,'PUT',{auto_resume:$('autoResume').checked});$('reconnectionForm').dataset.dirty='false';toast('Preferência salva.');await refresh()}catch(err){toast(err.message)}});
 
 $('assetAccount')?.addEventListener('change',()=>{currencyCatalogKey='';operationSymbols=[];const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select);updateOperationControls();if(draftAccount())loadCurrencies(draftAccount().key)});
+
+function updateBulkCount(){if($('bulkCount'))$('bulkCount').textContent=selectedOperations.size+' selecionadas';}
+$('selectOperations')?.addEventListener('change',e=>{for(const row of document.querySelectorAll('.operation-row')){if(e.target.checked)selectedOperations.add(row.dataset.operationKey);else selectedOperations.delete(row.dataset.operationKey)}renderSavedOperations()});
+async function bulkAction(action){
+ if(action==='start'&&bulkStarting)return;
+ const onlySelected=$('bulkScope').value==='selected',targets=fleet.accounts.flatMap(c=>c.operations.filter(a=>!onlySelected||selectedOperations.has(c.key+':'+a.symbol)).map(a=>({account_key:c.key,mode:c.mode,account:c.account,symbol:a.symbol})));
+ if(!targets.length){toast('Selecione pelo menos uma operação.');return}
+ const real=targets.some(t=>t.mode==='real');if(action==='start'&&real&&!window.confirm('Iniciar as operações selecionadas, incluindo contas REAIS? Cada moeda mantém seus valores, martingale e limites.'))return;
+ if(action==='start'){bulkStarting=true;$('startOperations').disabled=true}
+ try{const result=await api('operations/batch','POST',{action,targets,confirm_real:real});$('bulkResult').textContent=result.succeeded+' operação(ões) '+(action==='start'?'iniciada(s)':'parada(s)')+'. '+result.results.filter(r=>!r.ok).map(r=>r.symbol+': '+r.message).join(' · ');toast(result.failed?'Algumas operações foram bloqueadas. Confira o resumo.':'Comando concluído.');}
+ catch(err){$('bulkResult').textContent=err.message}finally{if(action==='start'){bulkStarting=false;$('startOperations').disabled=false}await refresh()}
+}
+$('startOperations')?.addEventListener('click',()=>bulkAction('start'));$('stopOperations')?.addEventListener('click',()=>bulkAction('stop'));

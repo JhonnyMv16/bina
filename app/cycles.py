@@ -36,7 +36,7 @@ class OperationCycles:
         if self.notify:self.notify(symbol,cycle['id'],reason)
         return self.current(symbol)
     def status(self,asset):
-        cycle=self.current(asset.symbol);m=self.metrics(cycle)
+        cycle=self.current(asset.symbol);m=self.metrics(cycle);sizing=asset.sizing(m['consecutive_losses'])
         if not cycle['stop_code']:
             code=reason=None
             if cycle['currency'] and self.journal.currency and cycle['currency']!=self.journal.currency:code,reason='currency','Moeda da conta difere da moeda do ciclo. Confira a configuração.'
@@ -44,13 +44,14 @@ class OperationCycles:
             elif m['pnl']<=-asset.max_loss+1e-9:code,reason='loss',f'Perda máxima atingida: resultado {m["pnl"]:.2f}, limite {asset.max_loss:.2f}.'
             elif m['trades']>=asset.max_trades:code,reason='trades','Máximo de entradas deste ciclo atingido.'
             elif m['consecutive_losses']>=asset.max_consecutive_losses:code,reason='streak','Máximo de perdas seguidas deste par atingido.'
-            elif not m['open_count'] and m['pnl']-asset.stake < -asset.max_loss-1e-9:code,reason='budget','Margem de perda insuficiente para a próxima entrada fixa.'
+            elif not m['open_count'] and sizing['next_stake']>min(100,asset.max_loss)+1e-9:code,reason='stake_limit',f'Próxima entrada {sizing["next_stake"]:.2f} supera o limite individual permitido. Ajuste o martingale e confirme um novo ciclo.'
+            elif not m['open_count'] and m['pnl']-sizing['next_stake'] < -asset.max_loss-1e-9:code,reason='budget',f'Margem de perda insuficiente para a próxima entrada de {sizing["next_stake"]:.2f}'+(' (martingale).' if asset.martingale_enabled else ' fixa.')
             if code:cycle=self.stop(asset.symbol,code,reason)
-        return {**cycle,**m,'stopped':bool(cycle['stop_code']),'profit_target':asset.profit_target,'max_loss':asset.max_loss}
+        return {**cycle,**m,**sizing,'stopped':bool(cycle['stop_code']),'profit_target':asset.profit_target,'max_loss':asset.max_loss}
     def entry_reason(self,asset):
         status=self.status(asset)
         if status['stopped']:return status['stop_reason']
-        if status['pnl']-status['open_stake']-asset.stake < -asset.max_loss-1e-9:return 'Orçamento de perda deste par insuficiente; inclui seu contrato em aberto.'
+        if status['pnl']-status['open_stake']-status['next_stake'] < -asset.max_loss-1e-9:return 'Orçamento de perda deste par insuficiente; inclui seu contrato em aberto.'
         return None
     def restart(self,asset):
         old=self.current(asset.symbol)

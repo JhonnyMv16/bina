@@ -15,7 +15,7 @@ jobs:
           node-version: '22'
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
-      - run: node --check app/static/app.js && node --check app/static/login.js && node --check app/static/operations.js && node --check app/static/deriv-return.js && node --check app/static/brokers.js && node --check app/static/consensus.js
+      - run: node --check app/static/app.js && node --check app/static/login.js && node --check app/static/operations.js && node --check app/static/deriv-return.js && node --check app/static/brokers.js && node --check app/static/consensus.js && node --check app/static/history.js
       - run: npm install --no-save --package-lock=false playwright@1.62.1
       - run: npx playwright install --with-deps chromium
       - run: UI_EMIT_PREVIEW=1 node tests/check_ui.cjs
@@ -26,11 +26,14 @@ jobs:
       - run: docker build -f deploy/browser-agent.Dockerfile -t bina-browser-agent:test .
       - run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 1024m --cpus 1 --tmpfs /tmp:size=256m,mode=1777 bina-browser-agent:test python -m browser_agent.check
       - run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 32 --memory 256m --cpus 1 --tmpfs /tmp:size=16m,mode=1777 bina-strategy-runner:test python /runner/check.py
+      - run: docker build -f deploy/reference-engine.Dockerfile -t bina-reference:test .
+      - run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 512m --cpus 1 --tmpfs /tmp:size=32m,mode=1777 bina-reference:test python check.py
       - name: Verify web and isolated runner socket
         run: |
           docker compose up -d --wait --wait-timeout 120
           docker compose exec -T robot python -c "from pathlib import Path; from app.python_strategy import PythonStrategy; from app.core import Candle,Settings; s=PythonStrategy.parse(Path('/app/app/strategy_examples/estrategia_base.py').read_bytes()); s.check_ready(); rows=[Candle(epoch=i*60,open=1,high=1,low=1,close=1) for i in range(100)]; assert s.signal(rows,Settings()) is None; print('Strategy socket verified without broker credentials')"
           docker compose exec -T robot python -c "from pathlib import Path; from app.python_strategy import PythonStrategy; from app.core import Candle,Settings; s=PythonStrategy.parse(Path('/app/app/strategy_examples/sma20_sma99_m15_ohlc.py').read_bytes()); s.check_ready(); rows=[Candle(epoch=i*900,open=1,high=1.1 if i==99 else 1,low=1,close=1.1 if i==99 else 1) for i in range(100)]; assert s.signal(rows,Settings())=='CALL'; print('Native M15 closed OHLC and SMA crossover verified through isolated socket')"
+          docker compose exec -T robot python -c "import math; from app.consensus import ConsensusInput,ConsensusStrategy,catalog; from app.core import Candle; s=ConsensusStrategy(ConsensusInput.model_validate(catalog()['original_defaults'])); s.check_ready(); rows=[Candle(epoch=i*60,open=100+math.sin(i/17),high=102,low=98,close=100+math.sin(i/17)) for i in range(2000)]; r=s.evaluate(rows); assert len(r['votes'])==20 and r['revision']=='upstream-a3c79c4'; print('Original consensus UDS validated without broker credentials')"
           docker compose exec -T robot python -c "import asyncio; from app.browser_sessions import BrowserSessions; from app.core import Journal; j=Journal(':memory:'); result=asyncio.run(BrowserSessions(j).health()); assert result['available'] and result['manual_only']; print('Authenticated app can reach isolated browser socket; no broker sessions opened'); j.db.close()"
       - name: Clean isolated test containers
         if: always()

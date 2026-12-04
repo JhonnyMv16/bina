@@ -1,3 +1,23 @@
+# BINA 3.9 — histórico, controles e consenso original
+
+- **Histórico**: data/hora completas (Bahia), filtros, paginação e detalhes de cada entrada, incluindo contrato, preços/horários informados pela corretora, estratégia e martingale. Registros antigos preservados, sem preencher fatos desconhecidos.
+- **Operações**: iniciar/parar todas ou selecionadas, sem zerar ciclos. Conta real continua exigindo confirmação. Parar não vende contratos abertos: acompanha sua liquidação.
+- **Martingale opcional por moeda**: ativar ao criar/editar, multiplicador e níveis. Desligado por padrão; nunca aumenta limites automaticamente. Exemplo padrão 1 → 2 → 4 → 4 até ganho/empate ou limite. Não garante recuperação.
+- **Consenso**: novas versões podem ser criadas com outras análises em andamento. Modo **Original** executa as funções e coletor da origem em serviço isolado; adaptação 1.0.0 permanece intacta. Leia [as diferenças e dependências](docs/CONTROLES_3_9.md).
+
+Atualizar no diretório do BINA no aaPanel:
+
+```bash
+git pull --ff-only origin main
+docker compose up -d --build
+docker compose ps
+curl http://127.0.0.1:18080/health
+```
+
+Não remova os volumes nem o banco. Reinício mantém as entradas paradas; inicie explicitamente pelo site. A atualização inclui o serviço `reference-engine` (até 512 MB/1 CPU), necessário apenas para perfis originais. Configuração de contas, estratégias e valores continua pelo site.
+
+---
+
 # BINA — centro multicontas
 
 Sistema para VPS com dashboard responsivo, contas demo/real, autenticação no banco e alertas Telegram. Projeto privado preparado para instalação no aaPanel.

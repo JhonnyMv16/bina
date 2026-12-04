@@ -21,6 +21,17 @@ from .market_data import spec_for,check_capabilities,fetch_market,MarketDataErro
 from .economic_calendar import Calendar,Event,Feed
 
 
+def contract_facts(data):
+    result={}
+    for field,key in [('entry_price','entry_tick'),('exit_price','exit_tick'),('broker_started_at','date_start'),('broker_expiry_at','date_expiry'),('broker_settled_at','sell_time')]:
+        value=data.get(key)
+        if isinstance(value,bool):continue
+        try:value=float(value)
+        except (TypeError,ValueError,OverflowError):continue
+        if math.isfinite(value) and value>0:result[field]=value
+    return result
+
+
 class Engine:
     def __init__(self, journal: Journal, broker, calendar=None, notifier=None,ai=None):
         self.ai=ai
@@ -89,8 +100,8 @@ class Engine:
     def is_active(self,symbol):
         return self.running and (self.active_symbols is None or symbol in self.active_symbols)
 
-    async def start(self,confirm_real=False,symbol=None,expected=None,stop_token=None,expected_asset=None):
-        pair_epoch=lambda:self.pair_stop_generation.get(symbol,0) if symbol else sum(self.pair_stop_generation.values())
+    async def start(self,confirm_real=False,symbol=None,expected=None,stop_token=None,expected_asset=None,symbols=None,expected_assets=None):
+        pair_epoch=lambda:self.pair_stop_generation.get(symbol,0) if symbol else sum(self.pair_stop_generation.get(s,0) for s in symbols) if symbols is not None else sum(self.pair_stop_generation.values())
         stop_token=stop_token or (self.stop_generation,pair_epoch())
         async with self.gate:
             if self.suspended:raise ValueError('Use a moeda e a conta em Operações no centro multicontas.')
@@ -102,8 +113,9 @@ class Engine:
             rows=self.journal.unresolved()
             if self.journal.uncertain_any():raise ValueError("Confira a compra incerta antes de iniciar qualquer conta.")
             if any(r['status'] in ('pending','uncertain') or not r['contract_id'] or r['account']!=self.broker.account or r['mode']!=getattr(self.broker,'mode','demo') for r in rows):raise ValueError('Confira a compra incerta ou operação de outra conta antes de iniciar.')
-            assets=[a for a in self.operations.get() if a.enabled and (symbol is None or a.symbol==symbol)];limits=self.journal.config()
+            assets=[a for a in self.operations.get() if a.enabled and (a.symbol in symbols if symbols is not None else symbol is None or a.symbol==symbol)];limits=self.journal.config()
             if not assets:raise ValueError('Adicione e ative pelo menos um par com sua estratégia em Operações.')
+            if expected_assets is not None and {a.symbol:a.model_dump() for a in assets}!=expected_assets:raise ValueError('Configuração alterada durante o início em lote. Refaça a seleção.')
             if expected_asset is not None and (len(assets)!=1 or assets[0].model_dump()!=expected_asset):raise ValueError('Configuração alterada; inicie este par manualmente.')
             assets=[a for a in assets if not self.cycles.status(a)['stopped']]
             if not assets:raise ValueError('Todos os pares estão parados pelos próprios limites. Inicie um Novo ciclo no par desejado.')
@@ -114,14 +126,14 @@ class Engine:
                     self.reason=str(exc);self.journal.log(self.reason)
                     raise
             for asset in assets:
-                asset.config(limits);custom=self.strategies.get(asset.strategy_id)
+                asset.config(limits,stake_override=self.cycles.status(asset)['next_stake']);custom=self.strategies.get(asset.strategy_id)
                 required=custom.required if custom else asset.slow*3+2
                 try:check_capabilities(self.broker,asset.symbol,spec_for(custom,required))
                 except MarketDataError as exc:
                     self.analysis.setdefault(asset.symbol,{})['reason']=str(exc)
                     self.reason=asset.symbol+': '+str(exc);self.journal.log(self.reason)
                     raise
-                if getattr(custom,'kind','json')=='python':await asyncio.to_thread(custom.check_ready)
+                if getattr(custom,'kind','json') in ('python','consensus'):await asyncio.to_thread(custom.check_ready)
                 if getattr(custom,'kind','json')=='ai':
                     if not self.ai:raise ValueError('Configure a IA no painel antes de iniciar este par.')
                     self.ai.ready()
@@ -129,14 +141,17 @@ class Engine:
             if contract_validator:await contract_validator(assets)
             if stop_token!=(self.stop_generation,pair_epoch()):
                 raise ValueError('Início cancelado por uma solicitação de parada. Use Iniciar novamente quando desejar.')
-            if symbol is not None:
+            if symbols is not None:
+                previous={a.symbol for a in self.operations.get() if a.enabled and not self.cycles.status(a)['stopped']} if self.running and self.active_symbols is None else (self.active_symbols or set()) if self.running else set()
+                self.active_symbols=set(previous)|{a.symbol for a in assets}
+            elif symbol is not None:
                 if not self.running:self.active_symbols=set()
                 elif self.active_symbols is None:self.active_symbols={a.symbol for a in self.operations.get() if a.enabled and not self.cycles.status(a)['stopped']}
                 self.active_symbols.add(symbol)
             else:self.active_symbols=None
             self.running=True;self.reason=f'Análise iniciada: '+', '.join(a.symbol for a in assets)+'.'
             self.journal.log(self.reason+' '+', '.join(a.symbol+' → '+a.strategy_id for a in assets))
-            self.notify('connection',self.reason+' Estratégias experimentais; entradas fixas, sem martingale.')
+            self.notify('connection',self.reason+' Estratégias experimentais; o dimensionamento de cada par respeita seus limites e configuração de martingale.')
 
     async def stop(self):
         self.resume_plan=None
@@ -208,11 +223,13 @@ class Engine:
             if last_check is not None and time.monotonic()-last_check<10:continue
             self.contract_checks[row['contract_id']]=time.monotonic()
             data = await self.broker.contract(row['contract_id'])
+            facts=contract_facts(data)
+            if data.get('is_sold') not in (1,True,'1') and facts:self.journal.update(row['id'],**facts)
             if data.get('is_sold') in (1, True, '1'):
                 profit = float(data['profit'])
                 if not math.isfinite(profit):
                     raise ValueError('Resultado inválido da corretora.')
-                self.journal.update(row['id'], status='settled', profit=profit, settled=time.time())
+                self.journal.update(row['id'], status='settled', profit=profit, settled=time.time(),**contract_facts(data))
                 self.contract_checks.pop(row['contract_id'],None)
                 if row['symbol'] in self.analysis:self.analysis[row['symbol']]['reason']='Contrato liquidado. Aguardando o próximo sinal.'
                 self.journal.log(f"Contrato {row['contract_id']} liquidado: {profit:+.2f} {self.broker.currency}.")
@@ -257,9 +274,12 @@ class Engine:
 
     async def analyze_asset(self,asset,limits,server_time):
         if not self.is_active(asset.symbol):return
-        state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'));config=asset.config(limits)
+        state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'))
         cycle=self.cycles.status(asset)
         if cycle['stopped']:state['reason']=cycle['stop_reason'];return
+        try:config=asset.config(limits,stake_override=cycle['next_stake'])
+        except ValueError as exc:
+            await self.stop_pair(asset.symbol);state['reason']='Próxima entrada bloqueada: '+str(exc);return
         if datetime.fromtimestamp(time.time(),TZ).hour not in asset.allowed_hours:state['reason']='Fora do horário configurado para este par.';return
         try:custom=self.strategies.get(asset.strategy_id);meta=self.strategies.metadata(asset.strategy_id,config)
         except ValueError:state['reason']='Estratégia ausente ou inválida.';self.halt(state['reason']+' Corrija o par em Operações.');return
@@ -360,13 +380,18 @@ class Engine:
         if reason:=health():state['reason']=reason;return
         try:
             details={'analysis':state['consensus']} if getattr(custom,'kind','json')=='consensus' else {}
+            details['execution']={**asset.sizing(cycle['consecutive_losses']),'requested_stake':config.stake,'expiry_minutes':config.duration_minutes,
+                'martingale_multiplier':asset.martingale_multiplier,'martingale_steps':asset.martingale_steps,
+                'profit_target':asset.profit_target,'max_loss':asset.max_loss,'max_consecutive_losses':asset.max_consecutive_losses,
+                'provider':getattr(self.broker,'provider','deriv')}
+
             oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'],**details)
         except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
         try:
             self.phase='compra de '+asset.symbol
             result=await self.broker.buy(proposal['id'],config.stake);cid=str(int(result['contract_id']));actual=float(result.get('buy_price',ask))
             if int(cid)<=0 or not math.isfinite(actual) or not 0<actual<=config.stake:raise ValueError('Compra inválida.')
-            self.journal.update(oid,status='open',contract_id=cid,stake=actual);state['reason']='Operação aberta; aguardando liquidação.'
+            self.journal.update(oid,status='open',contract_id=cid,stake=actual,opened_at=time.time());state['reason']='Operação aberta; aguardando liquidação.'
             self.journal.log(f'Compra {asset.symbol} {direction}, contrato {cid}, estratégia {meta["name"]} v{meta["version"]}, {actual:.2f} {self.broker.currency}.')
             self.notify('entries',f'ENTRADA · {asset.symbol} · {direction}\nEstratégia: {meta["name"]} v{meta["version"]}\nValor: {actual:.2f} {self.broker.currency} · vencimento {config.duration_minutes} min\nContrato {cid}',key=f'buy:{oid}')
         except BrokerTransportError as exc:

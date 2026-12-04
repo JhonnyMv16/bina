@@ -89,7 +89,7 @@ class Parameters(BaseModel):
 class ConsensusInput(BaseModel):
     model_config=ConfigDict(extra='forbid',allow_inf_nan=False,strict=True,validate_default=True)
     engine:Literal['alexis-consensus']='alexis-consensus'
-    engine_revision:Literal['1.0.0']='1.0.0'
+    engine_revision:Literal['1.0.0','upstream-a3c79c4']='1.0.0'
     origin_commit:Literal['a3c79c4ef3e3a5381c1b9479f608ff21cab8d8a7']=ORIGIN_COMMIT
     name:str=Field('Consenso técnico',min_length=3,max_length=80)
     version:str=Field('1.0.0',min_length=1,max_length=32,pattern=r'^[A-Za-z0-9._-]+$')
@@ -98,12 +98,15 @@ class ConsensusInput(BaseModel):
     history:int=Field(2000,ge=250,le=2000)
     rules:list[str]=Field(default_factory=lambda:list(DEFAULT_RULES),min_length=1,max_length=20)
     quorum:int=Field(4,ge=1,le=20)
-    conflict:Literal['wait','majority']='wait'
+    conflict:Literal['wait','majority','origin_first']='wait'
     min_agreement_percent:float=Field(0,ge=0,le=100)
     confidence_decay:float=Field(.5,ge=0,le=.99)
     parameters:Parameters=Field(default_factory=Parameters)
     @model_validator(mode='after')
     def valid(self):
+        if self.engine_revision=='upstream-a3c79c4':
+            if self.rules!=list(RULE_BY_ID) or self.quorum!=4 or self.history!=2000 or self.conflict!='origin_first' or self.min_agreement_percent!=0 or self.parameters!=Parameters():raise ValueError('Modo original exige 20 regras, 2000 velas, quatro votos, precedência CALL e parâmetros originais.')
+        elif self.conflict=='origin_first':raise ValueError('Precedência original disponível somente na revisão original.')
         if self.timeframe_seconds not in TIMEFRAMES:raise ValueError('Timeframe não suportado.')
         if len(set(self.rules))!=len(self.rules) or any(k not in RULE_BY_ID for k in self.rules):raise ValueError('Escolha regras conhecidas sem repetições.')
         if self.quorum>len(self.rules):raise ValueError('O mínimo de votos não pode superar a quantidade de regras selecionadas.')
@@ -267,16 +270,25 @@ class ConsensusStrategy:
     def __init__(self,config):
         self.config=config;self.source=config.model_dump();self.text=json.dumps(self.source,ensure_ascii=False,sort_keys=True,separators=(',',':'))
         self.sha=hashlib.sha256(self.text.encode()).hexdigest();self.required=config.history
-        self.data_spec=DataSpec(config.timeframe_seconds,config.history,volume='reported' if any(RULE_BY_ID[k][3] for k in config.rules) else 'none',
+        self.data_spec=DataSpec(config.timeframe_seconds,config.history,volume='reported' if config.engine_revision=='1.0.0' and any(RULE_BY_ID[k][3] for k in config.rules) else 'none',
             plots=tuple({'type':'sma','period':period} for period in (config.parameters.sma_fast,config.parameters.sma_slow)))
     @classmethod
     def parse(cls,raw):
         if len(raw)>48000:raise ValueError('Configuração excede 48 KB.')
         try:return cls(ConsensusInput.model_validate(json.loads(raw.decode('utf-8-sig'),object_pairs_hook=unique_object)))
         except (UnicodeError,RecursionError,TypeError):raise ValueError('Configuração de consenso inválida.') from None
+    def check_ready(self):
+        if self.config.engine_revision=='upstream-a3c79c4':
+            from .reference_client import check_ready
+            check_ready()
     def evaluate(self,rows):
         if len(rows)<self.required:raise ValueError('Histórico insuficiente para o consenso.')
         recent=closed_series(rows,self.data_spec.timeframe,self.required,rows[-1].epoch+self.data_spec.timeframe,self.data_spec.volume)
+        if self.config.engine_revision=='upstream-a3c79c4':
+            from .reference_client import evaluate
+            result=evaluate(recent,self.data_spec.timeframe,RULE_BY_ID)
+            for vote in result['votes']:vote['name']=RULE_BY_ID[vote['rule']][1]
+            return result
         p=self.config.parameters
         try:f=features(recent,p)
         except (OverflowError,ZeroDivisionError):raise ValueError('Indicadores fora da faixa numérica válida. Nenhuma entrada autorizada.') from None
@@ -295,7 +307,8 @@ class ConsensusStrategy:
 
 def catalog():
     defaults=ConsensusInput().model_dump()
-    return dict(origin=ORIGIN,origin_commit=ORIGIN_COMMIT,engine_revision=ENGINE_REVISION,defaults=defaults,
+    original={**defaults,'engine_revision':'upstream-a3c79c4','rules':list(RULE_BY_ID),'conflict':'origin_first','description':'Funções e coletor originais isolados; dependências fixadas. Rentabilidade não comprovada.'}
+    return dict(origin=ORIGIN,origin_commit=ORIGIN_COMMIT,engine_revision=ENGINE_REVISION,defaults=defaults,original_defaults=original,
         rules=[dict(id=k,name=n,description=d,requires_volume=v) for k,n,d,v in RULES],
         parameters=Parameters.model_json_schema()['properties'],timeframes=list(TIMEFRAMES))
 

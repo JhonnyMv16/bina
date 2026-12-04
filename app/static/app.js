@@ -62,7 +62,7 @@ function renderStatus(s){
  if($('limitsFields'))$('limitsFields').disabled=profile?.role!=='admin'||locked;
  if($('strategiesPage'))updateLibraryLock(s);if($('consensusPage'))updateConsensusControls();
  if(form&&!loaded){for(const[key,value]of Object.entries(s.config)){const el=form.elements.namedItem(key);if(!el)continue;if(el.type==='checkbox')el.checked=value;else el.value=key==='min_payout'?value*100:key==='allowed_hours'?value.join(','):value}limitsMode=s.mode;limitsAccount=s.account;loaded=true}
- if($('trades')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));if(t.consensus_available){const key=viewKey,button=document.createElement('button');button.type='button';button.className='text-link';button.textContent='Conferir votos';button.addEventListener('click',()=>showOrderConsensus(t.id,key));tr.children[4].append(button);}cell(tr,t.cycle_id||'Anterior');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
+ if($('trades')&&!$('historyFilters')){const statuses={pending:'Confirmação pendente',open:'Aberta',uncertain:'Conferência necessária',rejected:'Rejeitada',settled:'Liquidada'};$('trades').replaceChildren();for(const t of s.trades){const tr=document.createElement('tr');cell(tr,t.id);cell(tr,date(t.created));cell(tr,t.symbol);cell(tr,t.direction==='CALL'?'Alta':'Baixa');cell(tr,(t.strategy_name||'EMA + RSI integrada')+' · v'+(t.strategy_version||'1'));if(t.consensus_available){const key=viewKey,button=document.createElement('button');button.type='button';button.className='text-link';button.textContent='Conferir votos';button.addEventListener('click',()=>showOrderConsensus(t.id,key));tr.children[4].append(button);}cell(tr,t.cycle_id||'Anterior');cell(tr,`${money(t.stake)} ${t.currency}`);cell(tr,statuses[t.status]||t.status);cell(tr,money(t.profit),t.profit<0?'negative':'positive');$('trades').append(tr)}$('noTrades').hidden=!!s.trades.length}
  if($('logs')){$('logs').replaceChildren();for(const l of s.logs){const d=document.createElement('div'),tm=document.createElement('time'),sp=document.createElement('span');tm.textContent=date(l.created);sp.textContent=l.message;d.append(tm,sp);$('logs').append(d)}}
  renderOperationalUI(s);report(s.report);
 }
@@ -78,6 +78,7 @@ async function refresh(){
  if(refreshing)return;refreshing=true;
  try{await loadFleet();const s=pathname==='/market'||!fleet.accounts.length?await api('status'):fleet.accounts.find(c=>c.key===viewKey);renderStatus(s);
   if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}
+  if($('historyFilters'))await loadDetailedHistory();if($('entryPage'))await loadEntryDetails();
   if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'));
  }catch(e){toast(e.message)}finally{refreshing=false}
 }

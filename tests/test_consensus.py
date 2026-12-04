@@ -198,7 +198,8 @@ class ConsensusApiTests(unittest.TestCase):
         self.assertEqual(self.c.post('/api/consensus',json=profile().source).status_code,403)
         bad=dict(profile().source,quorum=20);self.assertEqual(self.c.post('/api/consensus',headers=self.h,json=bad).status_code,422)
         self.main.app.state.engine.running=True
-        self.assertEqual(self.c.post('/api/consensus',headers=self.h,json=profile().source).status_code,400)
+        self.assertEqual(self.c.post('/api/consensus',headers=self.h,json=profile().source).status_code,201)
+        self.assertTrue(self.main.app.state.engine.running)
         self.main.app.state.engine.running=False
         self.c.post('/api/users',headers=self.h,json={'username':'operator','password':'consensus-operator-password-123'})
         self.c.post('/api/auth/login',headers=self.h,json={'username':'operator','password':'consensus-operator-password-123'})

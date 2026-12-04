@@ -128,10 +128,11 @@ class Journal:
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
-        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0")]:
+        for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0"),('execution_details',"TEXT NOT NULL DEFAULT '{}'"),('opened_at','REAL'),('entry_price','REAL'),('exit_price','REAL'),('broker_started_at','REAL'),('broker_expiry_at','REAL'),('broker_settled_at','REAL')]:
             if name not in columns:
                 self.db.execute(f'ALTER TABLE orders ADD COLUMN {name} {declaration}')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_pending_scope ON orders(status,account,mode)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS orders_history_scope ON orders(account,mode,created)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_account_results ON orders(account,mode,status,settled,id)')
         self.db.execute('CREATE INDEX IF NOT EXISTS orders_cycle_scope ON orders(cycle_id,account,mode,symbol,settled,id)')
         # Existing saved configurations keep their previous single-position exposure.
@@ -181,10 +182,13 @@ class Journal:
             return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') AND account=? AND mode=? ORDER BY id",(self.account,self.mode))]
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
-    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0,analysis=None):
+    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0,analysis=None,execution=None):
         strategy=strategy or {'id':'builtin:ema-rsi','name':'EMA + RSI integrada','version':'1','sha256':'builtin'}
         cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256,cycle_id)
             VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256'],cycle_id))
+        if execution is not None:
+            try:self.db.execute('UPDATE orders SET execution_details=? WHERE id=?',(json.dumps(execution,allow_nan=False,separators=(',',':')),cur.lastrowid))
+            except Exception:self.db.rollback();raise
         if analysis is not None:
             try:self.db.execute('INSERT INTO consensus_votes(order_id,details) VALUES(?,?)',(cur.lastrowid,json.dumps(analysis,allow_nan=False,separators=(',',':'))))
             except Exception:self.db.rollback();raise
@@ -192,7 +196,7 @@ class Journal:
         return cur.lastrowid
 
     def update(self, order_id, **kwargs):
-        if not kwargs or not set(kwargs) <= {'status', 'contract_id', 'profit', 'settled','stake'}:
+        if not kwargs or not set(kwargs) <= {'status', 'contract_id', 'profit', 'settled','stake','opened_at','entry_price','exit_price','broker_started_at','broker_expiry_at','broker_settled_at'}:
             raise ValueError('Campos inválidos.')
         self.db.execute('UPDATE orders SET ' + ','.join(k+'=?' for k in kwargs) + ' WHERE id=?', (*kwargs.values(), order_id))
         self.db.commit()
@@ -271,9 +275,13 @@ class Journal:
         if self.metrics(now)['gross_loss']+exposure+config.stake>config.daily_loss_limit+1e-9:return 'Orçamento diário de perdas insuficiente: inclui entradas ainda abertas.'
         return None
 
-    def history(self, limit=100, offset=0):
+    def history(self, limit=100, offset=0,start=None,end=None,status=None,symbol=None,count_only=False):
         scope,params=self.scope()
-        return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available FROM orders WHERE 1=1'+scope+' ORDER BY id DESC LIMIT ? OFFSET ?',(*params,limit,offset))]
+        where=' WHERE 1=1'+scope;values=list(params)
+        for condition,value in [('created>=?',start),('created<?',end),('status=?',status),('symbol=?',symbol)]:
+            if value is not None:where+=' AND '+condition;values.append(value)
+        if count_only:return self.db.execute('SELECT COUNT(*) FROM orders'+where,values).fetchone()[0]
+        return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available FROM orders'+where+' ORDER BY id DESC LIMIT ? OFFSET ?',(*values,limit,offset))]
 
     def analytics(self, days=30, now=None):
         now=time.time() if now is None else now
@@ -330,24 +338,34 @@ def parse_csv(text: str) -> list[Candle]:
     return rows
 
 
-def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision=None, warmup=None, history_limit=500) -> dict:
+def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision=None, warmup=None, history_limit=500,sizing_policy=None) -> dict:
     """Fixed rules, final 30% holdout, next-bar entry. A simplified model, NOT broker fills."""
     if not math.isfinite(payout) or not 0.1 <= payout <= 2:
         raise ValueError('Pagamento simulado inválido.')
     start = max(int(len(rows) * 0.7), (warmup if warmup is not None else config.slow * 3 + 2))
     deals, next_entry = [], start
+    loss_run=0;simulated_pnl=0.;stop_reason=None
     for i in range(start, len(rows) - config.duration_minutes + 1):
         if i < next_entry:
             continue
-        direction = (decision or signal)(rows[max(0, i-history_limit):i], config)
+        sizing=sizing_policy(loss_run) if sizing_policy else {'next_stake':config.stake,'martingale_step':0}
+        amount=sizing['next_stake'];decision_config=config
+        if sizing_policy:
+            if (amount>min(100,config.daily_loss_limit,config.max_open_stake) or simulated_pnl-amount < -config.daily_loss_limit-1e-9
+                    or len(deals)>=config.max_trades or loss_run>=config.max_consecutive_losses or simulated_pnl>=config.daily_profit_limit):
+                stop_reason='Limite financeiro/quantidade/perdas atingido na simulação com martingale.';break
+            decision_config=config.model_copy(update={'stake':amount})
+        direction = (decision or signal)(rows[max(0, i-history_limit):i], decision_config)
         if not direction:
             continue
         entry = rows[i].open
         exit_price = rows[i + config.duration_minutes - 1].close
         move = exit_price - entry
         won = move > 0 if direction == 'CALL' else move < 0
-        profit = 0.0 if move == 0 else config.stake * (payout if won else -1)
-        deals.append(dict(epoch=rows[i].epoch, direction=direction, profit=round(profit, 6)))
+        profit = 0.0 if move == 0 else amount * (payout if won else -1)
+        deal=dict(epoch=rows[i].epoch, direction=direction, profit=round(profit, 6))
+        if sizing_policy:deal.update(stake=amount,martingale_step=sizing['martingale_step'])
+        deals.append(deal);simulated_pnl+=profit;loss_run=loss_run+1 if profit<0 else 0
         next_entry = i + config.duration_minutes
     wins = sum(d['profit'] > 0 for d in deals)
     losses = sum(d['profit'] < 0 for d in deals)
@@ -359,11 +377,11 @@ def backtest(rows: list[Candle], config: Settings, payout: float = 0.8, decision
     for d in deals:
         equity += d['profit']; peak = max(peak, equity); drawdown = max(drawdown, peak-equity)
     return dict(strategy='EMA + RSI experimental', validation='Não comprovada',
-                model='Aproximação OHLC, sem filtros de notícias nem limites do ciclo; pagamento fixo, entrada na abertura seguinte, sem atraso; empate devolve a entrada.',
+                model=('Aproximação OHLC com martingale e limites do ciclo; ' if sizing_policy else 'Aproximação OHLC sem limites do ciclo; ')+'sem filtro de notícias, pagamento fixo, entrada na abertura seguinte, sem atraso; empate devolve a entrada.',
                 holdout_start=rows[start].epoch if start < len(rows) else None,
                 candles=len(rows), holdout_fraction=0.3, trades=len(deals), wins=wins, losses=losses,
                 ties=len(deals)-n, win_rate=round(p*100, 2),
                 break_even=round(100/(1+payout), 2), wilson_lower=round(lower*100, 2),
                 confidence_note='Wilson 95% descritivo; operações podem ser dependentes. Não demonstra lucro futuro.',
                 payout=payout, stake=config.stake, pnl=round(equity, 4), max_drawdown=round(drawdown,4),
-                deals=deals[-200:], settings=config.model_dump())
+                deals=deals[-200:], settings=config.model_dump(),martingale_simulated=bool(sizing_policy),stop_reason=stop_reason)

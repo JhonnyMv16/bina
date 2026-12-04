@@ -13,6 +13,7 @@ services:
       - robot_data:/app/data
       - strategy_socket:/run/bina-strategies
       - browser_socket:/run/bina-browser
+      - reference_socket:/run/bina-reference
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
@@ -85,8 +86,36 @@ services:
         max-size: "5m"
         max-file: "3"
 
+  reference-engine:
+    build:
+      context: .
+      dockerfile: deploy/reference-engine.Dockerfile
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    volumes:
+      - reference_socket:/run/bina-reference
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,socket,http.client; c=http.client.HTTPConnection('localhost',timeout=3); s=socket.socket(socket.AF_UNIX); s.connect('/run/bina-reference/engine.sock'); c.sock=s; c.request('GET','/health'); assert json.loads(c.getresponse().read())['ok']"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "3"
+
 volumes:
   strategy_socket:
+  reference_socket:
   robot_data:
   browser_socket:
   browser_profiles:

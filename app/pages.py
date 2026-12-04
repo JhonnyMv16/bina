@@ -12,7 +12,7 @@ PAGES=(
     ('/limits','limits','Limites da conta','Controle quantas entradas e quanto dinheiro podem aguardar resultado juntos.',False,'Operação'),
     ('/consensus','consensus','Motor de consenso','Combine estratégias técnicas e confira os votos de cada análise.',True,'Operação'),
     ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
-    ('/history','history','Histórico de operações','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
+    ('/history','history','Histórico detalhado','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
     ('/activity','activity','Diário do sistema','Eventos recentes, falhas e mudanças administrativas.',False,'Análise'),
@@ -24,6 +24,7 @@ PAGES=(
     ('/profile','profile','Minha senha','Altere sua senha de acesso à plataforma.',False,'Minha conta'),
 )
 PAGE_BY_PATH={row[0]:row for row in PAGES}
+PAGE_BY_PATH['/entry']=('/entry','entry','Detalhes da entrada','Datas, valores, estratégia e resultado registrados nesta conta.',False,'Análise')
 
 
 @lru_cache(maxsize=32)
@@ -40,7 +41,7 @@ def render_page(path,role):
         if group!=last_group:
             navigation.append(f'<span class="nav-group">{escape(group)}</span>')
             last_group=group
-        active=' class="active" aria-current="page"' if url==path else ''
+        active=' class="active" aria-current="page"' if url==('/history' if path=='/entry' else path) else ''
         navigation.append(f'<a href="{url}" data-nav="{url}"{active}>{escape(label)}</a>')
     slots={'TITLE':escape(title),'SUBTITLE':escape(description),
            'NAVIGATION':'\n'.join(navigation),'CONTENT':template(f'pages/{name}.html')}
