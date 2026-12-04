@@ -818,22 +818,23 @@ async def consensus_edit(strategy_id:str,data:ConsensusInput,expected_sha256:str
         if current.sha!=expected_sha256:raise ValueError('Perfil alterado em outra sessão. Reabra o editor.')
         affected=[]
         for engine in [root,*app.state.fleet.engines.values()]:
-            targets=[a.symbol for a in engine.operations.get() if a.strategy_id==strategy_id]
+            targets=[a.symbol for a in engine.operations.get() if a.strategy_id==strategy_id] if not engine.suspended else []
             if targets and (engine.evaluating or (engine is not root and engine.gate.locked())):raise ValueError('Aguarde a avaliação/início da conta que usa este consenso.')
             if any(engine.is_active(symbol) or (engine.resume_plan and symbol in engine.resume_plan['assets']) for symbol in targets):raise ValueError('Pause os pares que usam este consenso antes de editar. Os demais podem continuar.')
             if engine.journal.db.execute("SELECT 1 FROM orders WHERE strategy_id=? AND status IN ('pending','open','uncertain') LIMIT 1",(strategy_id,)).fetchone():raise ValueError('Aguarde a liquidação/conferência dos contratos deste consenso.')
             affected.extend((engine,symbol) for symbol in targets)
         item=root.strategies.edit_consensus(strategy_id,data)
-        for engine,symbol in affected:engine.analysis.pop(symbol,None)
+        for engine,symbol in affected:
+            engine.analysis.pop(symbol,None);engine.pair_stop_generation[symbol]=engine.pair_stop_generation.get(symbol,0)+1
         root.journal.log('Consenso '+item['name']+' editado por '+user['username']+'; perfil e vínculos preservados. Revisão anterior arquivada.')
     return item
 
 
 @app.get('/api/consensus/{strategy_id}',dependencies=[Depends(administrator)])
-async def consensus_profile(strategy_id:str):
+async def consensus_profile(strategy_id:str,include_metadata:bool=False):
     strategy=app.state.engine.strategies.get(strategy_id)
     if not isinstance(strategy,ConsensusStrategy):raise ValueError('Escolha um perfil de consenso.')
-    return strategy.source
+    return {'config':strategy.source,'sha256':strategy.sha} if include_metadata else strategy.source
 
 
 @app.get('/api/consensus/{strategy_id}/statistics',dependencies=[Depends(administrator)])
