@@ -86,6 +86,16 @@ class ControlsAPITests(unittest.TestCase):
         cid=self.c.portal.call(lambda:self.e.cycles.current(PAIRS[0])['id']);body['action']='stop';r=self.c.post('/api/operations/batch',headers=self.h,json=body);self.assertEqual(r.json()['succeeded'],1);self.assertFalse(self.e.running);self.assertEqual(cid,self.c.portal.call(lambda:self.e.cycles.current(PAIRS[0])['id']))
         self.c.portal.call(lambda:self.e.cycles.stop(PAIRS[0],'target','Meta'));body['action']='start';r=self.c.post('/api/operations/batch',headers=self.h,json=body);self.assertEqual(r.json()['failed'],1)
         self.assertEqual(self.c.post('/api/operations/batch',json=body).status_code,403)
+    def test_bulk_delete_keeps_history_and_blocks_active_pending_wrong_context(self):
+        for symbol in PAIRS[:3]:self.post('asset',self.asset(symbol))
+        self.post(PAIRS[0]+'/start',{})
+        def seed():
+            oid=self.e.journal.reserve('DD',Settings(symbol=PAIRS[1]),100,'CALL');self.e.journal.update(oid,status='open',contract_id='fixture')
+        self.c.portal.call(seed)
+        targets=[dict(account_key='',mode='demo',account='DD',symbol=s) for s in PAIRS[:3]]
+        r=self.c.post('/api/operations/batch',headers=self.h,json=dict(action='delete',targets=targets));self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()['succeeded'],1);self.assertEqual(r.json()['failed'],2)
+        self.assertEqual(len(self.c.portal.call(self.e.operations.get)),2);self.assertEqual(len(self.c.portal.call(self.e.journal.history)),1)
+        self.assertTrue(self.e.is_active(PAIRS[0]))
     def test_crt_available_on_site_without_assignment_and_downloadable(self):
         items=self.c.get('/api/strategies').json()['items']
         self.assertEqual(len([i for i in items if i['name'].startswith('CRT M1')]),2)

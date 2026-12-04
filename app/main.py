@@ -139,7 +139,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.9.0'}
+async def health():return {'ok':True,'version':'3.9.1'}
 
 
 @app.get('/login')
@@ -240,7 +240,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.9.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.9.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -637,12 +637,13 @@ class BatchTarget(BaseModel):
 
 class OperationBatch(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    action:Literal['start','stop']
+    action:Literal['start','stop','delete']
     targets:list[BatchTarget]=Field(min_length=1,max_length=2000)
     confirm_real:bool=False
 
 @app.post('/api/operations/batch')
 async def operation_batch(data:OperationBatch,user=Depends(authenticated)):
+    if data.action=='delete' and user['role']!='admin':raise HTTPException(403,'Somente administradores podem remover operações.')
     results=[];groups={};seen=set()
     for target in data.targets:
         identity=(target.account_key,target.symbol)
@@ -650,6 +651,12 @@ async def operation_batch(data:OperationBatch,user=Depends(authenticated)):
         seen.add(identity);item={**target.model_dump(),'ok':False};results.append(item)
         try:
             e=app.state.fleet.resolve(target.account_key);check_operation_context(e,target.mode,target.account);asset=e.operations.asset(target.symbol)
+            if data.action=='delete':
+                async with e.gate:
+                    check_operation_context(e,target.mode,target.account);asset_editable(e,target.symbol)
+                    e.operations.save(OperationPlan(assets=[a for a in e.operations.get() if a.symbol!=target.symbol]))
+                    e.analysis.pop(target.symbol,None);e.journal.log(f'{target.symbol}: removido em lote por {user["username"]}; histórico preservado.')
+                item.update(ok=True,status='deleted');continue
             if data.action=='stop':
                 await e.stop_pair(target.symbol);item.update(ok=True,status='stopped');continue
             if target.mode=='real' and not data.confirm_real:raise ValueError('Confirme o início em conta real para as operações selecionadas.')

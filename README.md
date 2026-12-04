@@ -1,3 +1,7 @@
+# BINA 3.9.1
+
+Operações: barra compacta e **Excluir selecionadas** (admin). Exclusão exige alvo parado e sem contrato pendente, preserva histórico e ciclos e informa falhas por moeda. Mensagem de contratos indisponíveis distingue ausência de CALL/PUT de duração incompatível.
+
 # BINA 3.9 — histórico, controles e consenso original
 
 - **Histórico**: data/hora completas (Bahia), filtros, paginação e detalhes de cada entrada, incluindo contrato, preços/horários informados pela corretora, estratégia e martingale. Registros antigos preservados, sem preencher fatos desconhecidos.

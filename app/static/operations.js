@@ -163,15 +163,18 @@ $('reconnectionForm')?.addEventListener('submit',async e=>{e.preventDefault();co
 
 $('assetAccount')?.addEventListener('change',()=>{currencyCatalogKey='';operationSymbols=[];const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select);updateOperationControls();if(draftAccount())loadCurrencies(draftAccount().key)});
 
-function updateBulkCount(){if($('bulkCount'))$('bulkCount').textContent=selectedOperations.size+' selecionadas';}
+function updateBulkCount(){const valid=new Set(fleet.accounts.flatMap(c=>c.operations.map(a=>c.key+':'+a.symbol)));for(const key of selectedOperations)if(!valid.has(key))selectedOperations.delete(key);if($('deleteOperations'))$('deleteOperations').disabled=!selectedOperations.size;if($('bulkCount'))$('bulkCount').textContent=selectedOperations.size+' selecionadas';}
 $('selectOperations')?.addEventListener('change',e=>{for(const row of document.querySelectorAll('.operation-row')){if(e.target.checked)selectedOperations.add(row.dataset.operationKey);else selectedOperations.delete(row.dataset.operationKey)}renderSavedOperations()});
 async function bulkAction(action){
  if(action==='start'&&bulkStarting)return;
- const onlySelected=$('bulkScope').value==='selected',targets=fleet.accounts.flatMap(c=>c.operations.filter(a=>!onlySelected||selectedOperations.has(c.key+':'+a.symbol)).map(a=>({account_key:c.key,mode:c.mode,account:c.account,symbol:a.symbol})));
+ const onlySelected=action==='delete'||$('bulkScope').value==='selected',targets=fleet.accounts.flatMap(c=>c.operations.filter(a=>!onlySelected||selectedOperations.has(c.key+':'+a.symbol)).map(a=>({account_key:c.key,mode:c.mode,account:c.account,symbol:a.symbol})));
  if(!targets.length){toast('Selecione pelo menos uma operação.');return}
+ if(action==='delete'&&!window.confirm('Remover '+targets.length+' operação(ões) selecionada(s)? O histórico será preservado. Operações ativas ou com contratos pendentes não serão removidas.'))return;
  const real=targets.some(t=>t.mode==='real');if(action==='start'&&real&&!window.confirm('Iniciar as operações selecionadas, incluindo contas REAIS? Cada moeda mantém seus valores, martingale e limites.'))return;
  if(action==='start'){bulkStarting=true;$('startOperations').disabled=true}
- try{const result=await api('operations/batch','POST',{action,targets,confirm_real:real});$('bulkResult').textContent=result.succeeded+' operação(ões) '+(action==='start'?'iniciada(s)':'parada(s)')+'. '+result.results.filter(r=>!r.ok).map(r=>r.symbol+': '+r.message).join(' · ');toast(result.failed?'Algumas operações foram bloqueadas. Confira o resumo.':'Comando concluído.');}
+ try{const result=await api('operations/batch','POST',{action,targets,confirm_real:real});$('bulkResult').textContent=result.succeeded+' operação(ões) '+(action==='start'?'iniciada(s)':action==='delete'?'removida(s)':'parada(s)')+'. '+result.results.filter(r=>!r.ok).map(r=>r.symbol+': '+r.message).join(' · ');toast(result.failed?'Algumas operações foram bloqueadas. Confira o resumo.':'Comando concluído.');}
  catch(err){$('bulkResult').textContent=err.message}finally{if(action==='start'){bulkStarting=false;$('startOperations').disabled=false}await refresh()}
 }
 $('startOperations')?.addEventListener('click',()=>bulkAction('start'));$('stopOperations')?.addEventListener('click',()=>bulkAction('stop'));
+
+$('deleteOperations')?.addEventListener('click',()=>bulkAction('delete'));

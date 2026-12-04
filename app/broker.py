@@ -388,8 +388,8 @@ class Deriv:
                 if low<=wanted<=high:supported.add(row['contract_type'])
             if supported!={'CALL','PUT'}:
                 minimum=min((low for low,high in ranges),default=None)
-                hint=f' O menor vencimento retornado é {minimum/60:g} minutos.' if minimum is not None else ' Não foram retornados contratos de alta/baixa compatíveis.'
-                raise BrokerError(f'{asset.symbol}: vencimento de {asset.duration_minutes} minutos indisponível para alta/baixa na Deriv.'+hint+' Edite Vencimento (minutos) deste par antes de iniciar.')
+                hint=f' O menor vencimento retornado é {minimum/60:g} minutos. Edite Vencimento (minutos) deste par.' if minimum is not None else ' A Deriv não retornou contratos CALL/PUT com limites de duração para este ativo nesta conta. Trocar apenas os minutos pode não resolver; confira disponibilidade e horário de negociação na Deriv.'
+                raise BrokerError(f'{asset.symbol}: vencimento de {asset.duration_minutes} minutos indisponível para alta/baixa na Deriv.'+hint)
 
     async def proposal(self, config, direction):
         self.check_authorization()
