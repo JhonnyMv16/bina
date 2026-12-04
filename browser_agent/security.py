@@ -55,7 +55,7 @@ class EgressProxy:
                     writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n');await writer.drain()
                 else:
                     p=urlsplit(target)
-                    if p.scheme!='http' or p.username or p.password or p.fragment or not p.hostname:raise ValueError()
+                    if p.scheme not in ('http','ws') or p.username or p.password or p.fragment or not p.hostname:raise ValueError()
                     upstream,upwriter=await open_public_connection(p.hostname,p.port or 80)
                     path=p.path or '/'
                     if p.query:path+='?'+p.query

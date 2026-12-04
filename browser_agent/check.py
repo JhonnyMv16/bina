@@ -2,6 +2,9 @@
 import asyncio
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
+from websockets.asyncio.server import serve
+from . import security
 from playwright.async_api import async_playwright
 from . import server
 
@@ -14,7 +17,7 @@ async def main():
         async with async_playwright() as p:
             browsers=server.Browsers(p);server.app.state.browsers=browsers
             async def fixture(route):
-                if route.request.url=='https://broker-fixture.invalid/':await route.fulfill(status=200,content_type='text/html',body=HTML)
+                if route.request.url in ('https://broker-fixture.invalid/','http://broker-fixture.invalid/'):await route.fulfill(status=200,content_type='text/html',body=HTML)
                 else:await route.abort()
             browsers.route=fixture
             identifier='a'*32
@@ -42,7 +45,23 @@ async def main():
                 try:await server.control(identifier,server.Input(event_id='e'*32,frame_id=session.frames,kind='key',key='Enter'))
                 except server.HTTPException as exc:assert exc.status_code==409
                 else:raise AssertionError('Stale image action accepted')
-                print('Chromium: real JPEG, manual input, duplicate suppression, persistent isolated profile and stale-frame guard verified; intercepted fixture only.')
+                # Real browser WebSocket goes through the real proxy to a local
+                # fixture. Only the test connector maps this reserved hostname.
+                async def echo(ws):
+                    async for message in ws:await ws.send(message)
+                async with serve(echo,'127.0.0.1',0) as websocket_server:
+                    port=websocket_server.sockets[0].getsockname()[1]
+                    async def fixture_connect(host,target_port):
+                        assert host=='market-fixture.invalid' and target_port==80
+                        return await asyncio.open_connection('127.0.0.1',port)
+                    proxy=server.EgressProxy();await proxy.start()
+                    try:
+                        with patch.object(security,'open_public_connection',side_effect=fixture_connect):
+                            await page.goto('http://broker-fixture.invalid/')
+                            result=await page.evaluate("""() => new Promise((resolve,reject)=>{const ws=new WebSocket('ws://market-fixture.invalid/');ws.onopen=()=>ws.send('structured-fixture');ws.onmessage=e=>{ws.close();resolve(e.data)};ws.onerror=()=>reject(Error('fixture websocket failed'))})""")
+                            assert result=='structured-fixture'
+                    finally:await proxy.close()
+                print('Chromium: native WebSocket through isolated proxy, real JPEG, manual input, duplicate suppression, persistent isolated profile and stale-frame guard verified; intercepted fixture only.')
             finally:
                 for key in list(browsers.sessions):await browsers.close(key)
 

@@ -70,10 +70,6 @@ class Browsers:
         if await public_url(route.request.url): await route.continue_()
         else: await route.abort('blockedbyclient')
 
-    async def websocket(self,route):
-        if await public_url(route.url): await route.connect_to_server()
-        else: await route.close()
-
     async def open(self,identifier,provider,mobile):
         async with self.lock:
             if identifier in self.sessions:
@@ -88,7 +84,6 @@ class Browsers:
                 args=['--disable-dev-shm-usage','--proxy-bypass-list=<-loopback>','--disable-quic','--force-webrtc-ip-handling-policy=disable_non_proxied_udp'])
             try:
                 await context.route('**/*',self.route)
-                await context.route_web_socket('**/*',self.websocket)
                 context.set_default_timeout(7000)
                 async def limit_pages(page):
                     if len(context.pages)>4:await page.close()
