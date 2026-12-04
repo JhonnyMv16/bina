@@ -32,7 +32,7 @@ O Compose adiciona **browser-agent**, sem porta pública. O app autenticado aces
 1. Em Corretoras, abra o navegador da plataforma.
 2. Ative **Controle manual**, clique no campo do site e use **Enviar texto** / Enter. A roda do mouse rola a página.
 3. Fechar a visualização mantém o contexto por até 30 minutos sem uso. **Encerrar navegador** fecha o processo, preservando o perfil local.
-4. Abra novamente o mesmo perfil para reutilizar cookies válidos. A corretora pode exigir autenticação novamente; persistência de cookies não garante validade no servidor.
+4. Abra novamente o mesmo perfil para reutilizar cookies válidos. A corretora pode exigir autenticação novamente; persistência de cookies não garante validade no servidor. Cookies de sessão são descartados pelo Chromium ao encerrar o processo; somente cookies persistentes permitidos pelo site e dados locais do perfil podem sobreviver. O BINA não força a restauração de um cookie que o navegador encerrou.
 5. **Novo perfil** cria outra sessão independente. Os perfis salvos aparecem nos detalhes da corretora, com Abrir/Encerrar.
 
 Há até **2 contextos Chromium ativos**, até 4 páginas por contexto e 20 perfis salvos. É acesso manual, sem associação financeira presumida ao registro OAuth. “Navegador aberto” não significa “conta autenticada” nem “robô conectado”. Sem adaptador autorizado, o BINA não interpreta estado de login, saldo, candles, payout, resultado ou expiração desse site. Erro/imagem antiga bloqueia os comandos até atualizar/reabrir. Ações humanas têm ID recente de deduplicação e nunca são repetidas automaticamente após resposta perdida; confira o site antes de tentar novamente.

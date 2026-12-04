@@ -8,7 +8,7 @@ from . import security
 from playwright.async_api import async_playwright
 from . import server
 
-HTML='''<!doctype html><html><body><form onsubmit="event.preventDefault();localStorage.setItem('count',String(Number(localStorage.getItem('count')||0)+1));document.cookie='fixture_session=kept;Secure;SameSite=Strict';document.getElementById('state').textContent=localStorage.getItem('count')"><input id="text"><button>Salvar exemplo</button></form><p id="state"></p><script>document.getElementById('state').textContent=localStorage.getItem('count')||'0'</script></body></html>'''
+HTML='''<!doctype html><html><body><form onsubmit="event.preventDefault();localStorage.setItem('count',String(Number(localStorage.getItem('count')||0)+1));document.cookie='fixture_session=kept;Max-Age=3600;Secure;SameSite=Strict';document.cookie='fixture_ephemeral=active;Secure;SameSite=Strict';document.getElementById('state').textContent=localStorage.getItem('count')"><input id="text"><button>Salvar exemplo</button></form><p id="state"></p><script>document.getElementById('state').textContent=localStorage.getItem('count')||'0'</script></body></html>'''
 
 
 async def main():
@@ -40,6 +40,7 @@ async def main():
                 page=await browsers.sessions[identifier].page()
                 assert await page.locator('#state').text_content()=='1'
                 assert any(c['name']=='fixture_session' and c['value']=='kept' for c in await browsers.sessions[identifier].context.cookies())
+                assert not any(c['name']=='fixture_ephemeral' for c in await browsers.sessions[identifier].context.cookies())
                 # A stale screenshot and unsupported key must never reach Playwright.
                 await server.frame(identifier);session=browsers.sessions[identifier];session.last_frame=0
                 try:await server.control(identifier,server.Input(event_id='e'*32,frame_id=session.frames,kind='key',key='Enter'))
