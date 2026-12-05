@@ -1,3 +1,7 @@
+# BINA 3.9.5
+
+Mercado fechado, suspenso ou sem disponibilidade confirmada aguarda sem entrada. Deriv é conferida antes da proposta e novamente antes da compra, inclusive se fechar durante a análise. Pares fechados são identificados no seletor. Polarium acrescentada à tela Corretoras com navegador **manual** e estado de investigação explícito: **execução automática ainda não habilitada**. [Evidências, configuração que falta e limites](docs/POLARIUM.md).
+
 # BINA 3.9.4
 
 Corrigido o tratamento da primeira vela parcial retornada pela Deriv, com recuperação de uma vela completa sem arredondar preços/timestamps. Mercado fechado/suspenso aparece explicitamente no par e aguarda nova disponibilidade. Recusas de proposta por fechamento são traduzidas sem expor o texto bruto. [Causa reproduzida, correção e limites](docs/CORRECOES_3_9_4.md).

@@ -5,7 +5,7 @@ let assetEditorLoading=false;
 let currencyRevision=0,currencyCatalogKey='';
 function populateSymbols(select,current=''){
  select.replaceChildren();select.append(new Option('Escolha uma moeda',''));
- for(const item of operationSymbols)select.append(new Option(item.name||item.symbol,item.symbol));
+ for(const item of operationSymbols)select.append(new Option((item.name||item.symbol)+(item.open===false?' · fechado':''),item.symbol));
  if(current&&!operationSymbols.some(s=>s.symbol===current))select.append(new Option(current+' · fora do catálogo',current));select.value=current;
 }
 function providerName(c){return fleet.providers?.find(p=>p.id===c.provider)?.name||(c.provider==='deriv'?'Deriv':c.provider||'Corretora')}
@@ -18,7 +18,7 @@ function fillAccountSelect(id,blank=false){
 }
 async function loadCurrencies(key=draftAccount()?.key||viewKey){
  const revision=++currencyRevision;currencyCatalogKey='';operationSymbols=[];
- try{const symbols=await api('symbols'+(key?'?account_key='+encodeURIComponent(key):''));if(revision!==currencyRevision)return;operationSymbols=symbols.filter(s=>!s.suspended);currencyCatalogKey=key;if($('currencyLoadNote'))$('currencyLoadNote').textContent=operationSymbols.length+' ativos disponíveis no catálogo. Contratos dependem da conta.';}
+ try{const symbols=await api('symbols'+(key?'?account_key='+encodeURIComponent(key):''));if(revision!==currencyRevision)return;operationSymbols=symbols.filter(s=>!s.suspended);currencyCatalogKey=key;const closed=operationSymbols.filter(s=>s.open===false).length;if($('currencyLoadNote'))$('currencyLoadNote').textContent=operationSymbols.length+' ativos no catálogo'+(closed?' · '+closed+' fechados agora. O BINA aguarda a abertura antes de operar.':'. Contratos dependem da conta.');}
  catch(err){operationSymbols=[];if($('currencyLoadNote'))$('currencyLoadNote').textContent='Catálogo indisponível. Recarregue para tentar novamente.';toast(err.message)}
  const select=$('assetsEditor')?.querySelector('select');if(select)populateSymbols(select,select.value);updateOperationControls();
 }
@@ -99,7 +99,7 @@ function renderSavedOperations(){
   const titles=document.createElement('div'),title=document.createElement('strong'),info=document.createElement('small');title.textContent=name;info.textContent=(c.mode==='real'?'Real':'Demo')+' · '+c.account;info.className=c.mode==='real'?'account-real':'';titles.append(title,info);const select=document.createElement('input');select.type='checkbox';select.className='operation-select';select.setAttribute('aria-label','Selecionar '+name+' na conta '+c.account);select.checked=selectedOperations.has(row.dataset.operationKey);select.addEventListener('change',()=>{if(select.checked)selectedOperations.add(row.dataset.operationKey);else selectedOperations.delete(row.dataset.operationKey);updateBulkCount()});primary.append(select,icon,titles);
   const strategy=document.createElement('div');strategy.className='operation-strategy';const strategyName=document.createElement('strong'),terms=document.createElement('small');strategyName.textContent=a.strategy.name;terms.textContent=money(a.stake)+' '+(c.currency||'')+' / entrada · '+a.duration_minutes+' min';if(a.martingale_enabled)terms.textContent+=' · MG '+(a.cycle.martingale_step??0)+' · próxima '+money(a.cycle.next_stake??a.stake);strategy.append(strategyName,terms);
   const result=document.createElement('div');result.className='operation-result';const pnl=document.createElement('strong'),progress=document.createElement('small'),display=a.history?.cleared?a.history:a.cycle;pnl.textContent=(display.pnl>0?'+':'')+money(display.pnl)+' '+(c.currency||'');pnl.className=display.pnl<0?'negative':'positive';progress.textContent=display.trades+(a.history?.cleared?' no histórico · meta ':' entradas · meta ')+money(a.profit_target);result.append(pnl,progress);
-  const status=document.createElement('span');status.className='pill '+(a.active&&a.analysis.market_closed?'status-warning':a.active?'status-active':a.cycle.stopped?'status-warning':'');status.textContent=a.active&&a.analysis.market_closed?(a.analysis.market_state==='suspended'?'Mercado suspenso':'Mercado fechado'):a.active?'Analisando':a.cycle.stopped?'Limite atingido':'Parada';
+  const status=document.createElement('span');status.className='pill '+(a.active&&a.analysis.market_closed?'status-warning':a.active?'status-active':a.cycle.stopped?'status-warning':'');status.textContent=a.active&&a.analysis.market_closed?({suspended:'Mercado suspenso',closed:'Mercado fechado'}[a.analysis.market_state]||'Aguardando mercado'):a.active?'Analisando':a.cycle.stopped?'Limite atingido':'Parada';
   const controls=document.createElement('div');controls.className='operation-controls';
   const pending=pairRequests.has(c.key+':'+a.symbol),blocked=c.evaluating||c.exposure.uncertain||pending;
   const start=document.createElement('button');start.type='button';start.className=a.active?'secondary compact':'compact';start.textContent=a.active?'Pausar':'Iniciar';start.dataset.action=a.active?'stop':'start';start.disabled=pending||(!a.active&&(blocked||a.cycle.stopped||!a.enabled||!c.configured||c.auth_expired));start.addEventListener('click',()=>pairAction(a,a.active?'stop':'start',c));controls.append(start);

@@ -22,7 +22,7 @@ from test_robot import FakeBroker
 
 class RegistryTests(unittest.TestCase):
     def test_catalog_never_installs_execution_or_fake_balances(self):
-        self.assertEqual(len(BY_ID),10)
+        self.assertEqual(len(BY_ID),11)
         for provider in BY_ID:
             self.assertEqual(registry.capabilities(provider)['execution'],provider=='deriv')
             if provider!='deriv':
@@ -116,6 +116,10 @@ class BrokersAPITests(unittest.TestCase):
             self.assertEqual(self.c.post('/api/broker-browser/'+identifier+'/input',json=body).status_code,403)
             self.assertEqual(self.c.get('/api/broker-browser/'+'a'*32+'/frame').status_code,400)
             self.assertEqual(self.c.post('/api/brokers/unknown/browser',headers=self.h,json={}).status_code,400)
+            polarium=self.c.post('/api/brokers/polarium/browser',headers=self.h,json={})
+            self.assertEqual(polarium.status_code,200,polarium.text)
+            self.assertEqual(polarium.json()['profile']['provider'],'polarium')
+            self.assertNotEqual(polarium.json()['id'],identifier)
         self.c.post('/api/users',headers=self.h,json={'username':'operator','password':'operator-browser-test-password','role':'operator'})
         self.c.post('/api/auth/login',headers=self.h,json={'username':'operator','password':'operator-browser-test-password'})
         self.assertEqual(self.c.get('/brokers',follow_redirects=False).status_code,303)

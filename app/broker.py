@@ -81,6 +81,7 @@ class Deriv:
         self.latency_ms = None
         self.last_ping = 0
         self.market_catalog={};self.market_catalog_at=0;self.market_closed_hints={}
+        self.market_catalog_lock=asyncio.Lock()
         self.clock_offset = None
         self.connected_at = None
 
@@ -391,18 +392,26 @@ class Deriv:
             return rows
         except (ValueError,TypeError,KeyError):raise BrokerDataError('Histórico OHLC nativo inválido retornado pela corretora.') from None
 
-    async def market_status(self,symbol):
+    async def market_status(self,symbol,*,max_age=60):
         now=time.monotonic();hint=self.market_closed_hints.get(symbol)
         if hint and hint[0]>now:return {'open':False,'state':'closed','reason':hint[1]}
-        if not self.market_catalog or now-self.market_catalog_at>=60:
-            data=await self.rpc({'active_symbols':'brief'});rows=data.get('active_symbols')
-            if not isinstance(rows,list) or not rows:raise BrokerDataError('Disponibilidade do mercado não pôde ser verificada.')
-            self.market_catalog={code:r for r in rows if isinstance(r,dict) and isinstance(code:=r.get('underlying_symbol') or r.get('symbol'),str)}
-            self.market_catalog_at=now
+        async with self.market_catalog_lock:
+            if not self.market_catalog or time.monotonic()-self.market_catalog_at>=max_age:
+                data=await self.rpc({'active_symbols':'brief'});rows=data.get('active_symbols')
+                if not isinstance(rows,list) or not rows:raise BrokerDataError('Disponibilidade do mercado não pôde ser verificada.')
+                catalog={code:r for r in rows if isinstance(r,dict) and isinstance(code:=r.get('underlying_symbol') or r.get('symbol'),str)}
+                if not catalog:raise BrokerDataError('Disponibilidade do mercado não pôde ser verificada.')
+                self.market_catalog=catalog;self.market_catalog_at=time.monotonic()
         row=self.market_catalog.get(symbol,{})
         if row.get('is_trading_suspended') in (1,True,'1'):return {'open':False,'state':'suspended','reason':'Negociação suspensa pela Deriv. Aguardando liberação do mercado.'}
         if row.get('exchange_is_open') in (0,False,'0'):return {'open':False,'state':'closed','reason':'Mercado fechado na Deriv. Aguardando abertura; disponibilidade consultada automaticamente a cada 60 segundos.'}
-        return {'open':True if row.get('exchange_is_open') in (1,True,'1') else None,'state':'open','reason':''}
+        if row.get('exchange_is_open') in (1,True,'1'):return {'open':True,'state':'open','reason':''}
+        return {'open':None,'state':'unknown','reason':'Disponibilidade deste ativo não confirmada pela Deriv. Aguardando atualização do catálogo; nenhuma entrada enviada.'}
+
+    async def entry_market_status(self,symbol,*,before_buy=False):
+        # A slow strategy/proposal may cross a session boundary. Refresh before
+        # buy even if the minute's history came from a previously open market.
+        return await self.market_status(symbol,max_age=0 if before_buy else 5)
 
     async def validate_symbols(self, symbols):
         """Use the provider catalog; never guess or silently change a configured asset."""
@@ -463,7 +472,8 @@ class Deriv:
                 data = await self._request(ws, {'active_symbols': 'brief'})
                 return [dict(symbol=x.get('underlying_symbol') or x.get('symbol'),
                     name=x.get('underlying_symbol_name') or x.get('display_name') or x.get('underlying_symbol') or x.get('symbol'),
-                    market=x.get('market', ''), suspended=bool(x.get('is_trading_suspended', 0)))
+                    market=x.get('market', ''), suspended=x.get('is_trading_suspended') in (1,True,'1'),
+                    open=True if x.get('exchange_is_open') in (1,True,'1') else False if x.get('exchange_is_open') in (0,False,'0') else None)
                     for x in data['active_symbols']]
         except Exception:
             raise BrokerError('Não foi possível carregar os ativos disponíveis na Deriv.') from None

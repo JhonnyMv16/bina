@@ -288,6 +288,25 @@ class Engine:
         if state.get('data_logged_bar')!=close_at:
             self.journal.log(asset.symbol+': '+state['reason']);state['data_logged_bar']=close_at
 
+    async def market_allows_entry(self,asset,*,entry=False,before_buy=False):
+        state=self.analysis[asset.symbol]
+        checker=getattr(self.broker,'entry_market_status',None) if entry else None
+        if checker:availability=await checker(asset.symbol,before_buy=before_buy)
+        else:
+            checker=getattr(self.broker,'market_status',None)
+            if not checker:return True  # Legacy test adapters; production Deriv provides both checks.
+            availability=await checker(asset.symbol)
+        if not isinstance(availability,dict) or availability.get('open') is not True:
+            status=availability if isinstance(availability,dict) else {}
+            state.update(market_closed=True,market_state=status.get('state','unknown'),signal=None,data_waiting=False,
+                         reason=status.get('reason') or 'Disponibilidade do mercado não confirmada. Nenhuma entrada enviada.')
+            state.pop('consensus',None)
+            return False
+        if state.pop('market_closed',False):
+            state.pop('fetch_bar',None);state['data_waiting']=False;state['data_retry_count']=0
+            self.journal.log(asset.symbol+': mercado disponível; coleta de OHLC será validada antes de novas entradas.')
+        return True
+
     async def analyze_asset(self,asset,limits,server_time):
         if not self.is_active(asset.symbol):return
         state=self.analysis.setdefault(asset.symbol,dict(candles=[],signal=None,last_candle=None,analyzed_at=None,reason='Aguardando análise.'))
@@ -297,16 +316,7 @@ class Engine:
         except ValueError as exc:
             await self.stop_pair(asset.symbol);state['reason']='Próxima entrada bloqueada: '+str(exc);return
         if datetime.fromtimestamp(time.time(),TZ).hour not in asset.allowed_hours:state['reason']='Fora do horário configurado para este par.';return
-        market_check=getattr(self.broker,'market_status',None)
-        if market_check:
-            availability=await market_check(asset.symbol)
-            if availability.get('open') is False:
-                state.update(market_closed=True,market_state=availability.get('state','closed'),signal=None,data_waiting=False,reason=availability['reason'])
-                state.pop('consensus',None)
-                return
-            if state.pop('market_closed',False):
-                state.pop('fetch_bar',None);state['data_waiting']=False;state['data_retry_count']=0
-                self.journal.log(asset.symbol+': mercado disponível; coleta de OHLC será validada antes de novas entradas.')
+        if not await self.market_allows_entry(asset):return
         try:custom=self.strategies.get(asset.strategy_id);meta=self.strategies.metadata(asset.strategy_id,config)
         except ValueError:state['reason']='Estratégia ausente ou inválida.';self.halt(state['reason']+' Corrija o par em Operações.');return
         if config.news_filter:
@@ -392,6 +402,8 @@ class Engine:
         if reason:=health():state['reason']=reason;return
         self.phase='saldo antes da entrada de '+asset.symbol;await self.broker.balance()
         if not math.isfinite(self.broker.balance_value) or self.broker.balance_value<config.stake:state['reason']='Saldo insuficiente ou inválido.';self.halt(state['reason']);return
+        if not await self.market_allows_entry(asset,entry=True):return
+        if not self.is_active(asset.symbol):return
         self.phase='proposta de '+asset.symbol
         try:proposal=await self.broker.proposal(config,direction)
         except BrokerRateLimitError:raise
@@ -403,6 +415,12 @@ class Engine:
         if (payout-ask)/ask<config.min_payout:state['reason']='Pagamento abaixo do mínimo.';return
         if not self.is_active(asset.symbol):return
         if time.time()-candle-period>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):state['reason']='Entrada descartada após conferir atraso/calendário.';return
+        if getattr(custom,'kind','json')=='ai' and (not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']):
+            state['reason']='Configuração da IA alterada antes da compra. Aguardando próxima vela.';return
+        if not await self.market_allows_entry(asset,entry=True,before_buy=True):return
+        if not self.is_active(asset.symbol):return
+        if time.time()-candle-period>12 or (config.news_filter and self.calendar.reason(asset.symbol,time.time())):
+            state['reason']='Entrada descartada após conferir disponibilidade e atraso/calendário.';return
         if getattr(custom,'kind','json')=='ai' and (not self.ai.config().get('enabled') or self.strategies.metadata(asset.strategy_id,config)['sha256']!=meta['sha256']):
             state['reason']='Configuração da IA alterada antes da compra. Aguardando próxima vela.';return
         reason=self.journal.capacity_reason(config) or self.cycles.entry_reason(asset)

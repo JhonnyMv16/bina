@@ -15,7 +15,7 @@ from app.operations import OperationPlan
 from app.strategies import BUILTIN
 from test_robot import NOW, FakeBroker
 
-CATALOG=[{'underlying_symbol':'frxEURUSD','underlying_symbol_name':'EUR/USD','market':'forex','is_trading_suspended':0}]
+CATALOG=[{'underlying_symbol':'frxEURUSD','underlying_symbol_name':'EUR/USD','market':'forex','is_trading_suspended':0,'exchange_is_open':1}]
 
 
 def plan(symbol):

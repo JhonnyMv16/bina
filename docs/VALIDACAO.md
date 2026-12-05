@@ -61,3 +61,12 @@ A execução simulada confirma que intenção/votos estão persistidos antes de 
 O navegador testa a página nova, regras/períodos/versionamento/aviso de volume, histórico sem amostra, ausência de chamadas de início e votos no Histórico; APIs e contas são interceptadas. Capturas são dados controlados de interface, não resultados financeiros. O CI mantém regressões anteriores, sintaxe, builds e serviços isolados. Consulte o resultado do commit em Actions.
 
 Não foi executado o programa externo com credenciais, instalado seu conjunto de dependências, carregado modelo serializado, feito login/ordem demo/real, chamada de IA ou Telegram real. Não se declara reprodução de seus backtests, equivalência bit a bit com pandas_ta/TA-Lib, lucro ou melhoria comprovada de acertos. A auditoria registra limites e diferenças. A migração é aditiva e planos/credenciais/ciclos permanecem.
+
+
+## Revisão 3.9.5 — disponibilidade no momento da entrada
+
+Regressões novas cobrem fechamento durante análise, fechamento entre proposta e compra, catálogo com flag ausente/ativo removido, falha da consulta final, parada manual e expiração da janela durante essa consulta, um par fechado sem interromper outro aberto, compra única quando aberto, cache compartilhado sob concorrência e flags no seletor. Não há intenção, compra ou perda financeira quando a disponibilidade bloqueia. A fixture do protocolo Deriv informa explicitamente mercado aberto; ausência de flag tem teste próprio e bloqueia execução.
+
+A interface verifica Polarium pesquisável e sem adaptador/botão de vincular conta, data de revisão própria e ativos fechados identificados no seletor, preservando as 27 combinações de página/perfil. O executor local tem um wrapper Chromium sem o binário; a verificação visual e de sockets ocorre no CI Linux, junto aos builds existentes. Confira o resultado do commit em Actions.
+
+Polarium foi pesquisada em termos oficiais e no SDK público Quadcode. Foi acrescentado somente o acesso manual e a limitação técnica explícita; não há adaptador de execução publicado para ela. Não foram confirmados endpoints/brand ID/aplicativo aprovados nem realizada validação autenticada de dados, compra demo ou resultado. Nenhuma chamada de IA, mensagem Telegram ou ordem demo/real foi enviada. A troca para execução Polarium permanece indisponível até implementar e validar a cadeia completa; os dados e vínculos Deriv são preservados.

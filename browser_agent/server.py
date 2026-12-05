@@ -22,6 +22,7 @@ SITES = {
     'pocketoption':'https://pocketoption.com/', 'exnova':'https://exnova.com/pt/',
     'bullex':'https://www.bullex.com.br/', 'expertoption':'https://expertoption.com/',
     'binolla':'https://binolla.com/', 'olymptrade':'https://olymptrade.com/',
+    'polarium':'https://app.polariumbroker.com/',
 }
 PROFILE_DIR = Path(os.getenv('BROWSER_PROFILE_DIR','/profiles'))
 MAX_ACTIVE = 2
