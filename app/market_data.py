@@ -77,7 +77,7 @@ def closed_series(raw,timeframe,count,cutoff,volume='none'):
     if any(c.epoch%timeframe for c in rows) or any(b.epoch<=a.epoch for a,b in zip(rows,rows[1:])):
         raise MarketDataError('OHLC fora de ordem, duplicado ou desalinhado ao timeframe. Entrada bloqueada.')
     rows=[c for c in rows if c.epoch+timeframe<=cutoff]
-    if len(rows)<count:raise MarketDataError('Histórico insuficiente: são necessárias '+str(count)+' velas fechadas neste timeframe.')
+    if len(rows)<count:raise MarketDataError('Histórico insuficiente: recebidas '+str(len(rows))+' de '+str(count)+' velas fechadas exigidas neste timeframe.')
     recent=rows[-count:]
     if any(b.epoch-a.epoch!=timeframe for a,b in zip(recent,recent[1:])):
         raise MarketDataError('Histórico com lacunas. Não é permitido preencher velas ausentes.')

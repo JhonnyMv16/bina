@@ -6,11 +6,12 @@ import json
 import math
 import re
 import time
+from datetime import datetime,timezone
 from urllib.parse import urlsplit, parse_qs
 import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
-from .core import Candle
+from .core import Candle,TZ
 
 REST = 'https://api.derivws.com'
 PUBLIC_WS = 'wss://api.derivws.com/trading/v1/options/ws/public'
@@ -79,6 +80,7 @@ class Deriv:
         self.last_response_at = None
         self.latency_ms = None
         self.last_ping = 0
+        self.market_catalog={};self.market_catalog_at=0;self.market_closed_hints={}
         self.clock_offset = None
         self.connected_at = None
 
@@ -148,6 +150,7 @@ class Deriv:
         self.ws = self.reader = None
         self.multiplex = False
         self.last_ping = 0
+        self.market_catalog.clear();self.market_catalog_at=0;self.market_closed_hints.clear()
         self.market.clear(); self.stream_ids.clear(); self.stream_requested.clear(); self.stream_times.clear(); self.stream_errors.clear()
         for future in self.pending.values():
             if not future.done(): future.set_exception(BrokerTransportError(sent=True))
@@ -213,6 +216,16 @@ class Deriv:
         operation = next((key for key in ('ticks_history','active_symbols','contracts_for','time','balance','ping','proposal','buy','proposal_open_contract') if key in payload), 'solicitação')
         symbol = payload.get('ticks_history') or payload.get('underlying_symbol') or payload.get('contracts_for')
         context = ' (' + symbol + ')' if isinstance(symbol, str) and re.fullmatch(r'\w{2,30}', symbol) else ''
+        # Only classify recognized provider errors; never echo arbitrary raw text.
+        message=str(error.get('message',''))[:1000]
+        if code=='MarketIsClosed' or (code=='ContractBuyValidationError' and 'market is presently closed' in message.casefold()):
+            reason='Mercado fechado'+(' para '+symbol if context else '')+'.'
+            opening=re.search(r'Market will open at (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})',message,re.IGNORECASE)
+            if opening:
+                try:reason+=' Abertura informada pela Deriv: '+datetime.strptime(opening[1],'%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).astimezone(TZ).strftime('%d/%m/%Y às %H:%M')+' (horário do painel).'
+                except ValueError:pass
+            if context:self.market_closed_hints[symbol]=(time.monotonic()+60,reason)
+            raise BrokerRequestError(reason+' As análises autorizadas aguardam a abertura.')
         help_text = {'InsufficientBalance':'Saldo insuficiente na conta. Reduza a entrada ou confira o saldo.',
             'MarketIsClosed':'Mercado fechado. Aguarde a abertura.',
             'ContractBuyValidationError':'Confira vencimento, valor e disponibilidade do contrato para esta conta.',
@@ -313,7 +326,7 @@ class Deriv:
         try:
             rows = data['candles']
             if not isinstance(rows, list) or not rows: raise ValueError()
-            candles = [Candle.model_validate(c) for c in rows]
+            candles,_ = self._history_rows(rows,60,500)
             if stream:
                 combined={c.epoch:c for c in candles}
                 # A live frame received during the history request is newer than its snapshot.
@@ -342,23 +355,54 @@ class Deriv:
         from .market_data import TIMEFRAMES
         return {'timeframes':list(TIMEFRAMES),'volume_types':[],'source':'Deriv Options official OHLC'}
 
+    @staticmethod
+    def _history_rows(rows,timeframe,limit):
+        if not isinstance(rows,list) or len(rows)>limit:raise ValueError('Tamanho de histórico inválido')
+        unique={}
+        for raw in rows:
+            candle=Candle.model_validate(raw)
+            if candle.epoch in unique and unique[candle.epoch]!=candle:raise BrokerDataError(f'OHLC duplicado com valores conflitantes (epoch {candle.epoch}). Entrada bloqueada.')
+            unique[candle.epoch]=candle
+        ordered=[unique[k] for k in sorted(unique)];dropped=False
+        # A provider window may begin halfway through its oldest candle. Discard
+        # that fragment; never round its timestamp or use its partial prices.
+        if ordered and ordered[0].epoch%timeframe:
+            if len(ordered)>1 and ordered[1].epoch==(ordered[0].epoch//timeframe+1)*timeframe:
+                ordered=ordered[1:];dropped=True
+        for candle in ordered:
+            if candle.epoch%timeframe:raise BrokerDataError(f'OHLC desalinhado ao timeframe de {timeframe//60} min (epoch {candle.epoch}). Entrada bloqueada.')
+        return ordered,dropped
+
     async def history(self,symbol,timeframe,count,*,end):
         from .market_data import TIMEFRAMES,MAX_HISTORY
-        if timeframe not in TIMEFRAMES or type(count) is not int or not 1<=count<=MAX_HISTORY+2:
-            raise BrokerDataError('Timeframe ou quantidade de histórico fora dos limites suportados.')
+        if timeframe not in TIMEFRAMES or type(count) is not int or not 1<=count<=MAX_HISTORY+2:raise BrokerDataError('Timeframe ou quantidade de histórico fora dos limites suportados.')
         if type(end) is not int or end<0:raise BrokerDataError('Fechamento de histórico inválido.')
         response=await self.rpc({'ticks_history':symbol,'style':'candles','granularity':timeframe,'count':count,'end':str(end)})
         try:
-            rows=response['candles']
-            if not isinstance(rows,list) or len(rows)>count:raise ValueError()
-            unique={}
-            for raw in rows:
-                candle=Candle.model_validate(raw)
-                if candle.epoch%timeframe:raise BrokerDataError(f'OHLC desalinhado ao timeframe de {timeframe//60} min (epoch {candle.epoch}). Entrada bloqueada.')
-                if candle.epoch in unique and unique[candle.epoch]!=candle:raise BrokerDataError(f'OHLC duplicado com valores conflitantes (epoch {candle.epoch}). Entrada bloqueada.')
-                unique[candle.epoch]=candle
-            return [unique[epoch] for epoch in sorted(unique)]
+            rows,dropped=self._history_rows(response['candles'],timeframe,count)
+            if dropped and rows and rows[0].epoch>=timeframe:
+                # Some Deriv responses cap at 2000 bars. Re-fetch the preceding
+                # COMPLETE candle rather than starving a 2000-bar strategy.
+                before=rows[0].epoch
+                extra=await self.rpc({'ticks_history':symbol,'style':'candles','granularity':timeframe,'count':4,'end':str(before-1)})
+                previous,_=self._history_rows(extra['candles'],timeframe,4)
+                match=[c for c in previous if c.epoch+timeframe==before]
+                if match:rows=[match[-1],*rows]
+            return rows
         except (ValueError,TypeError,KeyError):raise BrokerDataError('Histórico OHLC nativo inválido retornado pela corretora.') from None
+
+    async def market_status(self,symbol):
+        now=time.monotonic();hint=self.market_closed_hints.get(symbol)
+        if hint and hint[0]>now:return {'open':False,'state':'closed','reason':hint[1]}
+        if not self.market_catalog or now-self.market_catalog_at>=60:
+            data=await self.rpc({'active_symbols':'brief'});rows=data.get('active_symbols')
+            if not isinstance(rows,list) or not rows:raise BrokerDataError('Disponibilidade do mercado não pôde ser verificada.')
+            self.market_catalog={code:r for r in rows if isinstance(r,dict) and isinstance(code:=r.get('underlying_symbol') or r.get('symbol'),str)}
+            self.market_catalog_at=now
+        row=self.market_catalog.get(symbol,{})
+        if row.get('is_trading_suspended') in (1,True,'1'):return {'open':False,'state':'suspended','reason':'Negociação suspensa pela Deriv. Aguardando liberação do mercado.'}
+        if row.get('exchange_is_open') in (0,False,'0'):return {'open':False,'state':'closed','reason':'Mercado fechado na Deriv. Aguardando abertura; disponibilidade consultada automaticamente a cada 60 segundos.'}
+        return {'open':True if row.get('exchange_is_open') in (1,True,'1') else None,'state':'open','reason':''}
 
     async def validate_symbols(self, symbols):
         """Use the provider catalog; never guess or silently change a configured asset."""

@@ -273,12 +273,14 @@ class Engine:
                 except (MarketDataError,BrokerDataError) as exc:
                     custom=self.strategies.get(asset.strategy_id);period=spec_for(custom,custom.required if custom else asset.slow*3+2).timeframe
                     self.market_data_failure(asset,period,int(server_time)//period*period,exc)
-            if self.running:self.reason=f'Analisando {len(assets)} pares · {self.journal.exposure()["count"]} contratos em aberto.'
+            if self.running:
+                waiting=sum(bool(self.analysis.get(a.symbol,{}).get('market_closed')) for a in assets)
+                self.reason=f'Analisando {len(assets)-waiting} pares'+(f' · {waiting} aguardando mercado' if waiting else '')+f' · {self.journal.exposure()["count"]} contratos em aberto.'
 
     def market_data_failure(self,asset,period,close_at,exc):
         state=self.analysis.setdefault(asset.symbol,{})
         count=state.get('data_retry_count',0)+1 if state.get('data_error_bar')==close_at else 1
-        state.update(data_waiting=True,data_retry_count=count,data_error_bar=close_at,signal=None,timeframe_seconds=period)
+        state.update(data_waiting=True,data_retry_count=count,data_error_bar=close_at,signal=None,timeframe_seconds=period,data_failure_reason=str(exc))
         retry=0<=time.time()-close_at<9 and count<3
         state['data_window_closed']=not retry
         state['data_retry_at']=time.time()+3 if retry else close_at+period
@@ -295,6 +297,16 @@ class Engine:
         except ValueError as exc:
             await self.stop_pair(asset.symbol);state['reason']='Próxima entrada bloqueada: '+str(exc);return
         if datetime.fromtimestamp(time.time(),TZ).hour not in asset.allowed_hours:state['reason']='Fora do horário configurado para este par.';return
+        market_check=getattr(self.broker,'market_status',None)
+        if market_check:
+            availability=await market_check(asset.symbol)
+            if availability.get('open') is False:
+                state.update(market_closed=True,market_state=availability.get('state','closed'),signal=None,data_waiting=False,reason=availability['reason'])
+                state.pop('consensus',None)
+                return
+            if state.pop('market_closed',False):
+                state.pop('fetch_bar',None);state['data_waiting']=False;state['data_retry_count']=0
+                self.journal.log(asset.symbol+': mercado disponível; coleta de OHLC será validada antes de novas entradas.')
         try:custom=self.strategies.get(asset.strategy_id);meta=self.strategies.metadata(asset.strategy_id,config)
         except ValueError:state['reason']='Estratégia ausente ou inválida.';self.halt(state['reason']+' Corrija o par em Operações.');return
         if config.news_filter:
@@ -307,7 +319,7 @@ class Engine:
         if state.get('fetch_bar')==fetch_bar:
             if state.get('data_waiting') and time.time()-close_at>=9 and not state.get('data_window_closed'):
                 state['data_window_closed']=True;state['data_retry_at']=close_at+period
-                state['reason']='Janela desta entrada encerrada após erro de OHLC. Aguardando próxima vela para nova coleta automática.'
+                state['reason']=state.get('data_failure_reason','Dados OHLC inválidos.')+' Janela desta entrada encerrada. Aguardando próxima vela para nova coleta automática.'
             if not (state.get('data_waiting') and time.time()>=state.get('data_retry_at',0) and 0<=time.time()-close_at<9 and state.get('data_retry_count',0)<3):return
         state['fetch_bar']=fetch_bar
         self.phase='histórico de '+asset.symbol

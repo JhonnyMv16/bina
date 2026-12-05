@@ -1,3 +1,7 @@
+# BINA 3.9.4
+
+Corrigido o tratamento da primeira vela parcial retornada pela Deriv, com recuperação de uma vela completa sem arredondar preços/timestamps. Mercado fechado/suspenso aparece explicitamente no par e aguarda nova disponibilidade. Recusas de proposta por fechamento são traduzidas sem expor o texto bruto. [Causa reproduzida, correção e limites](docs/CORRECOES_3_9_4.md).
+
 # BINA 3.9.3
 
 Limpar histórico do par atualiza imediatamente o resumo visível. Editar consenso salva o mesmo perfil sem criar outro cartão; seus pares devem estar pausados e sem contratos pendentes. Revisões antigas, ordens e limites preservados. OHLC inválido mantém o par aguardando novas coletas automáticas, com tentativas limitadas e sem liberar compras com dados inválidos. [Detalhes](docs/CORRECOES_3_9_3.md).
