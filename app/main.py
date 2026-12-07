@@ -25,6 +25,7 @@ from .core import Journal,Settings,parse_csv,backtest,TZ
 from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
+from .performance import async_report as strategy_performance,bindings as performance_bindings,identity as performance_identity
 from .strategies import Strategy,MAX_BYTES,parse_strategy
 from .python_strategy import PythonStrategy
 from .packaged_strategies import register_packaged
@@ -139,7 +140,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.9.5'}
+async def health():return {'ok':True,'version':'3.10.0'}
 
 
 @app.get('/login')
@@ -161,6 +162,7 @@ async def login_page():return FileResponse(ROOT/'static/login.html')
 @app.get('/entry')
 @app.get('/history')
 @app.get('/analytics')
+@app.get('/performance')
 @app.get('/backtest')
 @app.get('/activity')
 async def page(request:Request):
@@ -240,7 +242,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.9.5',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.10.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -885,6 +887,55 @@ async def stop():
 @app.get('/api/analytics',dependencies=[Depends(authenticated)])
 async def analytics(days:int=Query(default=30,ge=1,le=365),account_key:str=Query('',max_length=64)):
     return app.state.fleet.resolve(account_key).journal.analytics(days)
+
+
+@app.get('/api/performance',dependencies=[Depends(authenticated)])
+async def performance(account_key:str=Query(...,min_length=1,max_length=64),days:int=Query(30,ge=1,le=365),
+                      min_trades:int=Query(20,ge=1,le=500),currency:str|None=Query(None,max_length=12,pattern=r'^[A-Z0-9]*$'),
+                      strategy_id:str|None=Query(None,max_length=160),version:str|None=Query(None,max_length=100),sha256:str|None=Query(None,max_length=100)):
+    values=(strategy_id,version,sha256)
+    if any(v is not None for v in values) and not all(values):raise ValueError('Informe estratégia, versão e hash para consultar os detalhes.')
+    e=app.state.fleet.resolve(account_key)
+    result=await strategy_performance(e,days,min_trades,currency,detail=values if all(values) else None)
+    if all(values) and not result['strategies']:raise HTTPException(404,'Esta versão não tem resultados ou vínculos no período e na moeda selecionados.')
+    return dict(account_key=account_key,**result)
+
+
+class PerformanceTarget(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    strategy_id:str=Field(min_length=1,max_length=160)
+    version:str=Field(min_length=1,max_length=100)
+    sha256:str=Field(min_length=1,max_length=100)
+    symbols:list[str]|None=Field(None,min_length=1,max_length=100)
+
+
+class PerformanceStop(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    account_key:str=Field(min_length=1,max_length=64)
+    account:str=Field(min_length=1,max_length=80)
+    mode:Literal['demo','real']
+    currency:str=Field(min_length=1,max_length=12)
+    targets:list[PerformanceTarget]=Field(min_length=1,max_length=2000)
+
+
+@app.post('/api/performance/stop')
+async def performance_stop(data:PerformanceStop,user=Depends(authenticated)):
+    e=app.state.fleet.resolve(data.account_key);check_operation_context(e,data.mode,data.account)
+    if data.currency!=e.journal.currency:raise ValueError('A moeda da conta mudou ou o relatório é de uma moeda histórica. Atualize o desempenho antes de pausar.')
+    # Match current immutable identity synchronously before stop_pair invalidates
+    # in-flight starts/resume generations. Never pause a newly edited profile.
+    links,_=performance_bindings(e);symbols=set();unmatched=0;active=set()
+    for target in data.targets:
+        link=links.get(performance_identity(target.strategy_id,target.version,target.sha256))
+        matches=[a for a in link['assets'] if target.symbols is None or a['symbol'] in target.symbols] if link else []
+        if not matches:unmatched+=1
+        for a in matches:
+            symbols.add(a['symbol'])
+            if a['active'] or a['resuming']:active.add(a['symbol'])
+    for symbol in sorted(symbols):await e.stop_pair(symbol)
+    if symbols:e.journal.log(f'Desempenho: {len(symbols)} pares pausados por {user["username"]}; contratos, ciclos e histórico preservados.')
+    return dict(ok=True,matched=len(symbols),stopped=len(active),symbols=sorted(symbols),unmatched=unmatched,
+                message=f'{len(symbols)} pares pausados. Contratos existentes continuam sendo acompanhados.' if symbols else 'Nenhum par usa atualmente as versões selecionadas. Atualize o relatório.')
 
 
 @app.get('/api/orders',dependencies=[Depends(authenticated)])

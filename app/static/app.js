@@ -79,6 +79,7 @@ async function refresh(){
  try{await loadFleet();const s=pathname==='/market'||!fleet.accounts.length?await api('status'):fleet.accounts.find(c=>c.key===viewKey);renderStatus(s);
   if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}
   if($('historyFilters'))await loadDetailedHistory();if($('entryPage'))await loadEntryDetails();
+  if($('performancePage'))await window.loadStrategyPerformance?.();
   if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'));
  }catch(e){toast(e.message)}finally{refreshing=false}
 }

@@ -1,3 +1,7 @@
+# BINA 3.10.0
+
+Nova página **Desempenho de estratégias**: ranking de lucro/prejuízo por estratégia e consenso, detalhes por moeda, ROI, acertos, perdas, empates, queda máxima e controles de pausa por versão, moeda ou seleção em prejuízo. Filtros por conta, período, moeda financeira e amostra mínima; versões antigas preservadas e separadas por hash. Pausas são manuais, mantendo contratos e limites. [Uso e critérios](docs/DESEMPENHO.md).
+
 # BINA 3.9.5
 
 Mercado fechado, suspenso ou sem disponibilidade confirmada aguarda sem entrada. Deriv é conferida antes da proposta e novamente antes da compra, inclusive se fechar durante a análise. Pares fechados são identificados no seletor. Polarium acrescentada à tela Corretoras com navegador **manual** e estado de investigação explícito: **execução automática ainda não habilitada**. [Evidências, configuração que falta e limites](docs/POLARIUM.md).

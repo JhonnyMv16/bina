@@ -13,6 +13,11 @@ from app.operations import OperationStore,OperationPlan
 from app.cycles import OperationCycles
 from app.consensus import catalog as consensus_catalog
 from app.packaged_strategies import register_packaged
+from app.performance import report as performance_report
+from app.engine import Engine
+from app.core import Settings
+from test_robot import FakeBroker
+from unittest.mock import patch
 class DOM(HTMLParser):
     def __init__(self):super().__init__();self.root={'tag':'document','attrs':{},'children':[]};self.stack=[self.root]
     def handle_starttag(self,tag,attrs):
@@ -35,4 +40,14 @@ for role in ('admin','operator'):
         dom=DOM();dom.feed(render_page(path,role));fixtures.append(dict(path=path,role=role,tree=dom.root,html=render_page(path,role)))
 for role in ('admin','operator'):
     html=render_page('/entry',role);dom=DOM();dom.feed(html);fixtures.append(dict(path='/entry',role=role,tree=dom.root,html=html))
-print(json.dumps(dict(consensus=consensus_catalog(),brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))
+pj=Journal(':memory:');pb=FakeBroker();pb.account='D';pe=Engine(pj,pb);pj.currency='USD'
+pc={**consensus_catalog()['original_defaults'],'name':'Consenso original de teste'}
+pm=pe.strategies.add(json.dumps(pc).encode(),'consensus')
+pe.operations.save(OperationPlan(assets=[dict(symbol='frxEURUSD',strategy_id=BUILTIN),dict(symbol='frxGBPUSD',strategy_id=pm['id'])]));pe.running=True;pe.active_symbols={'frxEURUSD','frxGBPUSD'}
+for i in range(40):
+    symbol='frxEURUSD' if i<20 else 'frxGBPUSD';meta=pe.strategies.metadata(BUILTIN if i<20 else pm['id'],Settings())
+    with patch('app.core.time.time',return_value=1796304000+i*3600):oid=pj.reserve('D',Settings(symbol=symbol),i*60,'CALL',strategy=meta,analysis={'engine_revision':'upstream-a3c79c4'} if i>=20 else None)
+    pj.update(oid,status='settled',profit=.8 if i<20 else -1,settled=1796304000+i*3600+900)
+pr=performance_report(pe,now=1796462400)
+pd={g['sha256']:performance_report(pe,detail=(g['strategy_id'],g['version'],g['sha256']),now=1796462400) for g in pr['strategies']}
+print(json.dumps(dict(performance=pr,performance_details=pd,consensus=consensus_catalog(),brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

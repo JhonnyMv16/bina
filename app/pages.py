@@ -14,6 +14,7 @@ PAGES=(
     ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
     ('/history','history','Histórico detalhado','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
+    ('/performance','performance','Desempenho de estratégias','Compare estratégias, consensos e resultados por moeda.',False,'Análise'),
     ('/backtest','backtest','Avaliação histórica','Teste as regras com seu arquivo de velas.',False,'Análise'),
     ('/activity','activity','Diário do sistema','Eventos recentes, falhas e mudanças administrativas.',False,'Análise'),
     ('/brokers','brokers','Corretoras','Conexões, compatibilidade e acesso manual às plataformas.',True,'Administração'),
