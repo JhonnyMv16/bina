@@ -89,3 +89,14 @@ class CleanupAPITests(unittest.TestCase):
         self.assertGreaterEqual(self.c.post('/api/cleanup',params=q,headers=self.h,json=body).status_code,400)
         self.c.portal.call(lambda:e.journal.update(pending_id,status='settled',profit=0,settled=NOW))
         self.assertEqual(self.c.post('/api/cleanup',params=q,headers=self.h,json=body).status_code,200)
+
+    def test_stopped_financial_cycle_requires_manual_pause_and_keeps_other_pair_running(self):
+        key,q,cycle,oid=self.seed();e=self.main.app.state.fleet.get(key)
+        def stopped():
+            e.running=True;e.active_symbols={'frxEURUSD','frxGBPUSD'};e.cycles.stop('frxEURUSD','loss','Limite de perda atingido.')
+        self.c.portal.call(stopped)
+        body={'action':'cycle','symbol':'frxEURUSD','expected_cycle_id':cycle}
+        self.assertGreaterEqual(self.c.post('/api/cleanup',params=q,headers=self.h,json=body).status_code,400)
+        self.c.portal.call(e.stop_pair,'frxEURUSD')
+        self.assertEqual(self.c.post('/api/cleanup',params=q,headers=self.h,json=body).status_code,200)
+        self.assertFalse(e.is_active('frxEURUSD'));self.assertTrue(e.is_active('frxGBPUSD'))

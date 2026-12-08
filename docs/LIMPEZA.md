@@ -2,6 +2,8 @@
 
 Administradores encontram **Limpeza e contadores** no Dashboard e no Histórico. Em Operações, o menu `•••` de cada moeda abre o mesmo controle com conta/par selecionados. O botão no alto da página permite escolher qualquer conta vinculada. A lista de pares inclui cadastros e ativos encontrados nas últimas ordens da conta.
 
+No modo Ciclo, **Pausar este par** cancela somente a análise/retomada daquela moeda, sem vender contratos. Se o limite já foi atingido, use esse botão antes de reiniciar o ciclo; outros pares continuam funcionando.
+
 Cada ação é aplicada separadamente, com conta/par e efeito descritos antes de confirmar:
 
 | Opção | Escopo | Efeito |
