@@ -37,6 +37,7 @@ function report(r){
  box.append(grid);const note=document.createElement('p');note.textContent=r.model+' '+r.confidence_note;box.append(note);
 }
 function renderAnalytics(a){
+ if($('counterNotice'))$('counterNotice').hidden=!a.counters_reset_at;
  if($('pnl')){
   for(const[id,key]of [['pnl','pnl'],['staked','staked'],['gains','gross_gain'],['loss','gross_loss'],['returned','returned']])$(id).textContent=money(a[key]);
   $('pnl').className=a.pnl<0?'negative':'positive';$('outcomes').textContent=`${a.wins} / ${a.losses} / ${a.ties}`;
@@ -77,7 +78,7 @@ async function loadFleet(){
 async function refresh(){
  if(refreshing)return;refreshing=true;
  try{await loadFleet();const s=pathname==='/market'||!fleet.accounts.length?await api('status'):fleet.accounts.find(c=>c.key===viewKey);renderStatus(s);
-  if($('period')){const a=await api('analytics?days='+$('period').value);if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}
+  if($('period')){const a=await api('analytics?days='+$('period').value+(pathname==='/'?'&display_counters=true':''));if(a.mode===s.mode&&a.account===s.account)renderAnalytics(a)}
   if($('historyFilters'))await loadDetailedHistory();if($('entryPage'))await loadEntryDetails();
   if($('performancePage'))await window.loadStrategyPerformance?.();
   if(pathname==='/telegram')await loadTelegram(false);if(pathname==='/market')renderEconomicCalendar(await api('calendar'));

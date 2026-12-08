@@ -128,6 +128,8 @@ class Journal:
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         self.db.execute('CREATE TABLE IF NOT EXISTS history_hidden(order_id INTEGER PRIMARY KEY)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS counter_hidden(order_id INTEGER PRIMARY KEY)')
+        self.db.execute("CREATE TABLE IF NOT EXISTS counter_resets(account TEXT NOT NULL,mode TEXT NOT NULL,currency TEXT NOT NULL,symbol TEXT NOT NULL,created REAL NOT NULL,PRIMARY KEY(account,mode,currency,symbol))")
         self.db.execute('CREATE TABLE IF NOT EXISTS trade_evidence(order_id INTEGER PRIMARY KEY,evidence TEXT NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS trade_observations(order_id INTEGER PRIMARY KEY,samples TEXT NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS loss_reviews(order_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,summary TEXT NOT NULL,review TEXT NOT NULL,created REAL NOT NULL)')
@@ -312,11 +314,12 @@ class Journal:
           FROM orders WHERE symbol=?"""+scope+" AND NOT EXISTS(SELECT 1 FROM history_hidden h WHERE h.order_id=orders.id)",(symbol,*params)).fetchone()
         return dict(cleared=cleared,**dict(row))
 
-    def analytics(self, days=30, now=None):
+    def analytics(self, days=30, now=None,display_counters=False):
         now=time.time() if now is None else now
         start=day_start(now)-(days-1)*86400
         scope,params=self.scope()
-        rows=[dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled' AND settled>=?"+scope+' ORDER BY settled,id',(start,*params))]
+        presentation=" AND NOT EXISTS(SELECT 1 FROM counter_hidden h WHERE h.order_id=orders.id)" if display_counters else ''
+        rows=[dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status='settled' AND settled>=?"+scope+presentation+' ORDER BY settled,id',(start,*params))]
         # Never add monetary amounts from different currencies. Legacy blank currencies are separate.
         if self.currency:
             rows=[r for r in rows if r['currency']==self.currency]

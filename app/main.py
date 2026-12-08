@@ -27,6 +27,7 @@ from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .performance import async_report as strategy_performance,bindings as performance_bindings,identity as performance_identity
 from .trade_review import countdown,ensure_loss_review,contract_now
+from .cleanup import CleanupInput,reset_counters,reset_at
 from .strategies import Strategy,MAX_BYTES,parse_strategy
 from .python_strategy import PythonStrategy
 from .packaged_strategies import register_packaged
@@ -141,7 +142,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.11.0'}
+async def health():return {'ok':True,'version':'3.12.0'}
 
 
 @app.get('/login')
@@ -245,7 +246,7 @@ def engine_status(e):
     saved_report=latest_report(e.journal)
     now=contract_now(e.broker)
     open_orders=[{**o,'timing':countdown(o,now)} for o in e.journal.unresolved()]
-    return dict(version='3.11.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.12.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -902,8 +903,9 @@ async def stop():
 
 
 @app.get('/api/analytics',dependencies=[Depends(authenticated)])
-async def analytics(days:int=Query(default=30,ge=1,le=365),account_key:str=Query('',max_length=64)):
-    return app.state.fleet.resolve(account_key).journal.analytics(days)
+async def analytics(days:int=Query(default=30,ge=1,le=365),account_key:str=Query('',max_length=64),display_counters:bool=False):
+    journal=app.state.fleet.resolve(account_key).journal
+    return {**journal.analytics(days,display_counters=display_counters),'counters_reset_at':reset_at(journal) if display_counters else None}
 
 
 @app.get('/api/performance',dependencies=[Depends(authenticated)])
@@ -966,6 +968,33 @@ async def clear_history(account_key:str=Query('',max_length=64),symbol:str|None=
     count=journal.clear_visible_history(symbol)
     journal.log('Histórico exibido limpo'+(' de '+symbol if symbol else '')+'; registros financeiros e limites preservados.')
     return {'ok':True,'cleared':count,'history':journal.visible_pair_history(symbol) if symbol else None}
+
+
+@app.post('/api/cleanup')
+async def cleanup(data:CleanupInput,account_key:str=Query(...,min_length=1,max_length=64),mode:Literal['demo','real']=Query(...),
+                  account:str=Query(...,min_length=1,max_length=80),currency:str=Query(...,max_length=12),user=Depends(administrator)):
+    e=app.state.fleet.resolve(account_key);check_operation_context(e,mode,account)
+    if currency!=e.journal.currency or currency!=(e.broker.currency or e.journal.currency):raise ValueError('A moeda da conta mudou. Atualize a tela antes de limpar.')
+    if data.action=='history':
+        count=e.journal.clear_visible_history(data.symbol)
+        message='Histórico exibido limpo. Contadores e limites preservados.'
+    elif data.action=='counters':
+        count=reset_counters(e.journal,data.symbol)
+        message='Contadores visuais zerados. Histórico, meta, perda máxima e martingale preservados.'
+    else:
+        if not data.symbol:raise ValueError('Selecione um par específico para reiniciar seu ciclo.')
+        async with e.gate:
+            check_operation_context(e,mode,account)
+            if currency!=e.journal.currency or currency!=(e.broker.currency or e.journal.currency):raise ValueError('A moeda da conta mudou. Atualize a tela.')
+            if e.evaluating or e.journal.exposure()['uncertain']:raise ValueError('Aguarde a avaliação e confira compras incertas antes de reiniciar um ciclo.')
+            if e.is_active(data.symbol) or data.symbol in (e.resume_plan or {}).get('assets',{}):raise ValueError('Pause este par antes de reiniciar seu ciclo; a retomada automática também precisa estar cancelada.')
+            asset=e.operations.asset(data.symbol);asset.config(e.journal.config())
+            if data.expected_cycle_id!=e.cycles.current(data.symbol)['id']:raise ValueError('O ciclo mudou. Atualize a tela antes de reiniciar; nenhuma repetição foi aplicada.')
+            if mode=='real' and not data.confirm_real:raise ValueError('Confirme explicitamente o reinício dos limites em conta real.')
+            cycle=e.cycles.restart(asset);e.analysis.pop(data.symbol,None)
+        count=1;message='Novo ciclo criado. Meta, perda máxima, contagem de entradas e sequência do martingale reiniciadas; par permanece parado.'
+    e.journal.log(f'Limpeza {data.action} solicitada por {user["username"]}'+(' · '+data.symbol if data.symbol else ' · todos os pares da conta')+'.')
+    return dict(ok=True,action=data.action,cleared=count,symbol=data.symbol,message=message,cycle=cycle if data.action=='cycle' else None)
 
 
 @app.get('/api/history',dependencies=[Depends(authenticated)])

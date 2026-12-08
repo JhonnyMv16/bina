@@ -1,3 +1,8 @@
+BINA 3.12.0 — limpeza independente de histórico, contadores e ciclo
+Regressões de isolamento, persistência, liquidação posterior e guardas de reinício adicionadas à suíte.
+UI: 29 combinações de página/perfil; conta/par, ações independentes e confirmação real cobertos com APIs simuladas.
+Consulte docs/LIMPEZA.md, docs/VALIDACAO.md e o resultado do commit em Actions. Nenhuma limpeza aplicada na VPS.
+
 BINA 3.11.0 — tempo restante e revisão local de perdas
 380 testes Python aprovados localmente (1 socket reservado ao CI), mais regressão de captura opcional original.
 UI: 29 combinações de página/perfil; cronômetro e revisão cobertos pelo workflow com API simulada.

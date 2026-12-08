@@ -1,3 +1,7 @@
+# BINA 3.12.0
+
+**Limpeza e contadores** no Dashboard, Operações e Histórico: escolha conta, par (ou todos os pares) e uma ação independente. Limpar histórico não zera contadores; zerar contadores visuais não muda metas/perda máxima. Reiniciar o ciclo é individual, exige par pausado/sem pendências e confirmação em real; não inicia entradas. Saldo e livro financeiro preservados. [Regras e uso](docs/LIMPEZA.md).
+
 # BINA 3.11.0
 
 **Tempo restante e revisão das perdas**: Operações mostra o contador dos contratos abertos; ao zerar, aguarda a liquidação confirmada pela corretora. No Histórico → entrada → Análise pós-perda, consulte condições observadas, votos, perfil da época, gráfico registrado e recomendações. Relatório local, sem cobrança de IA e sem alterar estratégias automaticamente. [Uso e limites](docs/REVISAO_PERDAS.md).

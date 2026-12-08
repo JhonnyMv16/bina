@@ -17,8 +17,3 @@ async function loadEntryDetails(){
  $('entryVotes').hidden=!o.consensus;if(o.consensus){const body=$('entryVoteBody');body.replaceChildren();const summary=document.createElement('p');summary.textContent=o.consensus.call_count+' votos CALL · '+o.consensus.put_count+' votos PUT · mínimo '+o.consensus.quorum;body.append(summary);for(const vote of o.consensus.votes||[]){const p=document.createElement('p');p.textContent=(vote.name||vote.rule)+': '+(vote.direction||'Aguardar')+(vote.note?' · '+vote.note:'');body.append(p)}}
  window.renderLossReview(o);if(o.timing){const p=document.createElement('p');p.append(document.createTextNode('Tempo restante: '),window.contractCountdown.node(o.timing));facts.append(p)}
 }
-
-$('clearHistory')?.addEventListener('click',async()=>{
- if(!window.confirm('Limpar o histórico exibido desta conta? Contratos pendentes, registros financeiros, metas e limites serão preservados.'))return;
- try{await api('history/clear?account_key='+encodeURIComponent(viewKey),'POST');historyOffset=0;await loadDetailedHistory();toast('Histórico exibido limpo. Limites preservados.')}catch(e){toast(e.message)}
-});

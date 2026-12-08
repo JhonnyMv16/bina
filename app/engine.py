@@ -17,6 +17,7 @@ from .operations import OperationStore
 from .cycles import OperationCycles
 from .market_data import spec_for,check_capabilities,fetch_market,MarketDataError,chart_indicators
 from .trade_review import capture_decision,record_observation,ensure_loss_review
+from .cleanup import pair_counters
 
 
 from .economic_calendar import Calendar,Event,Feed
@@ -95,7 +96,7 @@ class Engine:
             except ValueError:meta=dict(id=asset.strategy_id,name='Estratégia/configuração inválida',version='?',error=True)
             cycle=self.cycles.status(asset);analysis=dict(self.analysis.get(asset.symbol,dict(reason='Aguardando análise.' if asset.enabled else 'Par desativado.',candles=[],signal=None,analyzed_at=None)))
             if cycle['stopped']:analysis['reason']=cycle['stop_reason']
-            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'history':self.journal.visible_pair_history(asset.symbol),'analysis':analysis,
+            out.append({**asset.model_dump(),'strategy':meta,'cycle':cycle,'history':self.journal.visible_pair_history(asset.symbol),'counters':pair_counters(self.journal,cycle),'analysis':analysis,
                         'active':self.is_active(asset.symbol) and not cycle['stopped']})
         return out
     def is_active(self,symbol):
