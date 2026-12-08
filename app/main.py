@@ -26,6 +26,7 @@ from .engine import Engine,Calendar
 from .integrations import Vault,Telegram,TelegramInput,AccountInput
 from .pages import PAGE_BY_PATH,render_page
 from .performance import async_report as strategy_performance,bindings as performance_bindings,identity as performance_identity
+from .trade_review import countdown,ensure_loss_review,contract_now
 from .strategies import Strategy,MAX_BYTES,parse_strategy
 from .python_strategy import PythonStrategy
 from .packaged_strategies import register_packaged
@@ -140,7 +141,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.10.1'}
+async def health():return {'ok':True,'version':'3.11.0'}
 
 
 @app.get('/login')
@@ -242,13 +243,15 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.10.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    now=contract_now(e.broker)
+    open_orders=[{**o,'timing':countdown(o,now)} for o in e.journal.unresolved()]
+    return dict(version='3.11.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
         configured=e.broker.configured,reason=e.reason,balance=e.broker.balance_value,currency=e.broker.currency or e.journal.currency,
         last_balance_at=e.last_balance_at,reconnecting=e.reconnect_needed,
-        operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=e.journal.unresolved(),evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
+        operations=e.operation_rows(),exposure=e.journal.exposure(),open_orders=open_orders,evaluating=e.evaluating,config=e.journal.config().model_dump(),metrics=e.journal.metrics(),
         trades=e.journal.history(),rejections=e.journal.rejections(),calendar=e.calendar.status(),logs=logs,
         unresolved=len(e.journal.unresolved()),report=saved_report)
 
@@ -978,7 +981,7 @@ async def detailed_history(limit:int=Query(50,ge=1,le=200),offset:int=Query(0,ge
 
 @app.get('/api/orders/{order_id}',dependencies=[Depends(authenticated)])
 async def detailed_order(order_id:int=APIPath(...,ge=1,le=9223372036854775807),account_key:str=Query('',max_length=64)):
-    journal=app.state.fleet.resolve(account_key).journal;scope,params=journal.scope()
+    engine=app.state.fleet.resolve(account_key);journal=engine.journal;scope,params=journal.scope()
     row=journal.db.execute('SELECT * FROM orders WHERE id=?'+scope,(order_id,*params)).fetchone()
     if not row:raise HTTPException(404,'Entrada não encontrada nesta conta.')
     result=dict(row)
@@ -986,6 +989,11 @@ async def detailed_order(order_id:int=APIPath(...,ge=1,le=9223372036854775807),a
     except (ValueError,TypeError):result['execution_details']={}
     vote=journal.db.execute('SELECT details FROM consensus_votes WHERE order_id=?',(order_id,)).fetchone()
     result['consensus']=json.loads(vote['details']) if vote else None;result['timezone']='America/Bahia'
+    result['timing']=countdown(result,contract_now(engine.broker)) if result['status'] in ('open','pending','uncertain') else None
+    try:result['loss_review']=ensure_loss_review(journal,result)
+    except Exception:
+        with contextlib.suppress(Exception):journal.db.rollback()
+        result['loss_review']={'status':'unavailable','summary':'Não foi possível concluir a revisão desta perda. O resultado financeiro permanece preservado.'}
     return result
 
 

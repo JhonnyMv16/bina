@@ -14,6 +14,7 @@ from app.cycles import OperationCycles
 from app.consensus import catalog as consensus_catalog
 from app.packaged_strategies import register_packaged
 from app.performance import report as performance_report
+from app.trade_review import build_review
 from app.engine import Engine
 from app.core import Settings
 from test_robot import FakeBroker
@@ -50,4 +51,7 @@ for i in range(40):
     pj.update(oid,status='settled',profit=.8 if i<20 else -1,settled=1796304000+i*3600+900)
 pr=performance_report(pe,now=1796462400)
 pd={g['sha256']:performance_report(pe,detail=(g['strategy_id'],g['version'],g['sha256']),now=1796462400) for g in pr['strategies']}
-print(json.dumps(dict(performance=pr,performance_details=pd,consensus=consensus_catalog(),brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))
+loss=dict(id=1,symbol='frxEURUSD',account='D',mode='demo',currency='USD',direction='CALL',stake=2,status='settled',profit=-2,created=1796306400,strategy_name='Perfil de teste',strategy_version='1.0.0',strategy_sha256='fixture-only',entry_price=1.10,exit_price=1.09,execution_details=dict(martingale_enabled=True,martingale_step=1,martingale_multiplier=2,base_stake=1),consensus=None)
+loss_evidence=dict(bars=[dict(epoch=1796304000+i*60,open=1.10,high=1.12,low=1.08,close=1.09+i*.0001) for i in range(40)],timeframe_seconds=60,indicator_epoch=1796306340,observations=dict(macd=dict(value=-.002,previous=-.001),macd_signal=dict(value=.001,previous=.002)),profile=dict(quorum=4,conflict='original',engine_revision='upstream-a3c79c4',rules=['macd'],parameters={}))
+loss['loss_review']=build_review(loss,loss_evidence,dict(quorum=4,votes=[dict(rule='regra-'+str(i),direction='CALL' if i<4 else 'PUT') for i in range(8)]),[dict(received_at=1796306400+i*10,spot=1.1-i*.001) for i in range(10)])
+print(json.dumps(dict(loss_order=loss,performance=pr,performance_details=pd,consensus=consensus_catalog(),brokers=[{**p,**registry.capabilities(p['id'])} for p in CATALOG],pages=fixtures,status=status,analytics=j.analytics(),catalog=dict(items=[{**i,'used_by':ops.uses(i['id'])} for i in store.list()]),py=py)))

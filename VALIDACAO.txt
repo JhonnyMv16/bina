@@ -1,3 +1,9 @@
+BINA 3.11.0 — tempo restante e revisão local de perdas
+380 testes Python aprovados localmente (1 socket reservado ao CI), mais regressão de captura opcional original.
+UI: 29 combinações de página/perfil; cronômetro e revisão cobertos pelo workflow com API simulada.
+Consulte docs/REVISAO_PERDAS.md, docs/VALIDACAO.md e o resultado do commit no Actions.
+Sem compras, Telegram ou chamadas de IA reais; nenhuma conclusão de rentabilidade.
+
 BINA 3.1.0 — 03/12/2026
 120 testes Python na suíte: 119 aprovados localmente e 1 integração Unix reservada ao CI por bloqueio do ambiente.
 UI: 22 combinações de página/perfil em DOM/API simulados. Sintaxe Python/JS/bash conferida.

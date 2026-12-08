@@ -1,5 +1,6 @@
 """Bounded local IPC; this process never imports upstream TA dependencies."""
 import httpx
+from .observations import clean_observations
 REVISION='upstream-a3c79c4'
 SOURCE_SHA='7f9548fda4e9021732081273a0b794fa2ced6afa3c569ff650002705a553a956'
 
@@ -26,4 +27,7 @@ def evaluate(rows,timeframe,rule_ids):
     epoch=data.get('evaluated_epoch')
     if data.get('input_epoch')!=rows[-1].epoch or (epoch is not None and epoch not in {r.epoch for r in rows}) or data.get('direction')!=direction or data.get('call_count')!=calls or data.get('put_count')!=puts:raise ValueError('Resultado original inconsistente.')
     data.update(quorum=4,selected=20,agreeing=[v['rule'] for v in votes if direction and v['direction']==direction],agreement_percent=5*(calls if direction=='CALL' else puts if direction=='PUT' else 0))
+    observed=data.get('indicator_epoch',epoch)
+    data['observations']=clean_observations(data.get('observations')) if type(observed)==int and observed in {r.epoch for r in rows} else {}
+    data['indicator_epoch']=observed if data['observations'] else None
     return data

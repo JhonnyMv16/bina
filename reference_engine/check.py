@@ -20,7 +20,12 @@ for phase in (0,1,2):
         assert len(actual['votes'])==20 and actual['dummy_volume']==(not volume)
         assert actual['evaluated_epoch'] is None or actual['evaluated_epoch']<=sample[-1]['epoch']
         assert actual['direction']==('CALL' if actual['call_count']>=4 else 'PUT' if actual['put_count']>=4 else None)
+        assert actual['observations'] and actual['indicator_epoch'] in {r['epoch'] for r in sample}
+        assert 'volume' not in actual['observations']
+        for value in actual['observations'].values():
+            assert math.isfinite(value['value'])
+            assert value['previous'] is None or math.isfinite(value['previous'])
 try:evaluate(dict(candles=rows[:-1],timeframe_seconds=60))
 except ValueError:pass
 else:raise AssertionError('Short window accepted')
-print('Pinned original collector parity passed: six OHLC(V) windows; no orders, models or network.')
+print('Pinned original collector parity passed: six OHLC(V) windows with recorded indicators; no orders, models or network.')

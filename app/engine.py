@@ -16,6 +16,7 @@ from .strategies import StrategyStore
 from .operations import OperationStore
 from .cycles import OperationCycles
 from .market_data import spec_for,check_capabilities,fetch_market,MarketDataError,chart_indicators
+from .trade_review import capture_decision,record_observation,ensure_loss_review
 
 
 from .economic_calendar import Calendar,Event,Feed
@@ -23,8 +24,8 @@ from .economic_calendar import Calendar,Event,Feed
 
 def contract_facts(data):
     result={}
-    for field,key in [('entry_price','entry_tick'),('exit_price','exit_tick'),('broker_started_at','date_start'),('broker_expiry_at','date_expiry'),('broker_settled_at','sell_time')]:
-        value=data.get(key)
+    for field,keys in [('entry_price',('entry_spot','entry_tick')),('exit_price',('exit_spot','exit_tick')),('broker_started_at',('date_start',)),('broker_expiry_at',('date_expiry',)),('broker_settled_at',('sell_time',))]:
+        value=next((data[k] for k in keys if data.get(k) is not None),None)
         if isinstance(value,bool):continue
         try:value=float(value)
         except (TypeError,ValueError,OverflowError):continue
@@ -225,11 +226,22 @@ class Engine:
             data = await self.broker.contract(row['contract_id'])
             facts=contract_facts(data)
             if data.get('is_sold') not in (1,True,'1') and facts:self.journal.update(row['id'],**facts)
+            try:record_observation(self.journal,row['id'],data)
+            except Exception:
+                with contextlib.suppress(Exception):self.journal.db.rollback()
+                with contextlib.suppress(Exception):self.journal.log('Amostra de acompanhamento indisponível; conferência financeira continua.')
             if data.get('is_sold') in (1, True, '1'):
                 profit = float(data['profit'])
                 if not math.isfinite(profit):
                     raise ValueError('Resultado inválido da corretora.')
                 self.journal.update(row['id'], status='settled', profit=profit, settled=time.time(),**contract_facts(data))
+                if profit<0:
+                    try:
+                        fresh=self.journal.db.execute('SELECT * FROM orders WHERE id=?',(row['id'],)).fetchone()
+                        ensure_loss_review(self.journal,fresh)
+                    except Exception:
+                        with contextlib.suppress(Exception):self.journal.db.rollback()
+                        with contextlib.suppress(Exception):self.journal.log('Revisão da perda indisponível; resultado preservado e motor mantido.')
                 self.contract_checks.pop(row['contract_id'],None)
                 if row['symbol'] in self.analysis:self.analysis[row['symbol']]['reason']='Contrato liquidado. Aguardando o próximo sinal.'
                 self.journal.log(f"Contrato {row['contract_id']} liquidado: {profit:+.2f} {self.broker.currency}.")
@@ -433,7 +445,9 @@ class Engine:
                 'profit_target':asset.profit_target,'max_loss':asset.max_loss,'max_consecutive_losses':asset.max_consecutive_losses,
                 'provider':getattr(self.broker,'provider','deriv')}
 
-            oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'],**details)
+            try:evidence=capture_decision(asset,custom,meta,rows,period,state,getattr(self.broker,'provider','deriv'))
+            except Exception:evidence=None  # Optional diagnostics never alter a valid signal.
+            oid=self.journal.reserve(self.broker.account,config,candle,direction,strategy=meta,cycle_id=self.cycles.current(asset.symbol)['id'],evidence=evidence,**details)
         except Exception:state['reason']='Entrada já registrada ou falha no diário.';self.halt(state['reason']+' Nenhuma compra reenviada.');return
         try:
             self.phase='compra de '+asset.symbol

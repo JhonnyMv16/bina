@@ -128,6 +128,9 @@ class Journal:
         CREATE TABLE IF NOT EXISTS integrations(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         ''')
         self.db.execute('CREATE TABLE IF NOT EXISTS history_hidden(order_id INTEGER PRIMARY KEY)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS trade_evidence(order_id INTEGER PRIMARY KEY,evidence TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS trade_observations(order_id INTEGER PRIMARY KEY,samples TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS loss_reviews(order_id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,summary TEXT NOT NULL,review TEXT NOT NULL,created REAL NOT NULL)')
         columns = {r['name'] for r in self.db.execute('PRAGMA table_info(orders)')}
         for name, declaration in [('mode',"TEXT NOT NULL DEFAULT 'demo'"),('currency',"TEXT NOT NULL DEFAULT ''"),('strategy_id',"TEXT NOT NULL DEFAULT 'builtin:ema-rsi'"),('strategy_name',"TEXT NOT NULL DEFAULT 'EMA + RSI integrada'"),('strategy_version',"TEXT NOT NULL DEFAULT '1'"),('strategy_sha256',"TEXT NOT NULL DEFAULT 'builtin'"),('cycle_id',"INTEGER NOT NULL DEFAULT 0"),('execution_details',"TEXT NOT NULL DEFAULT '{}'"),('opened_at','REAL'),('entry_price','REAL'),('exit_price','REAL'),('broker_started_at','REAL'),('broker_expiry_at','REAL'),('broker_settled_at','REAL')]:
             if name not in columns:
@@ -184,7 +187,7 @@ class Journal:
             return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') AND account=? AND mode=? ORDER BY id",(self.account,self.mode))]
         return [dict(x) for x in self.db.execute("SELECT * FROM orders WHERE status IN ('pending','open','uncertain') ORDER BY id")]
 
-    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0,analysis=None,execution=None):
+    def reserve(self, account, config, candle, direction, strategy=None,cycle_id=0,analysis=None,execution=None,evidence=None):
         strategy=strategy or {'id':'builtin:ema-rsi','name':'EMA + RSI integrada','version':'1','sha256':'builtin'}
         cur = self.db.execute('''INSERT INTO orders(account,symbol,candle,direction,stake,created,status,mode,currency,strategy_id,strategy_name,strategy_version,strategy_sha256,cycle_id)
             VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)''', (account, config.symbol, candle, direction, config.stake, time.time(),self.mode,self.currency,strategy['id'],strategy['name'],strategy['version'],strategy['sha256'],cycle_id))
@@ -193,6 +196,12 @@ class Journal:
             except Exception:self.db.rollback();raise
         if analysis is not None:
             try:self.db.execute('INSERT INTO consensus_votes(order_id,details) VALUES(?,?)',(cur.lastrowid,json.dumps(analysis,allow_nan=False,separators=(',',':'))))
+            except Exception:self.db.rollback();raise
+        if evidence is not None:
+            try:
+                raw=json.dumps(evidence,allow_nan=False,separators=(',',':'))
+                if len(raw.encode())>160000:raise ValueError('Snapshot excedeu o limite.')
+                self.db.execute('INSERT INTO trade_evidence(order_id,evidence) VALUES(?,?)',(cur.lastrowid,raw))
             except Exception:self.db.rollback();raise
         self.db.commit()  # intent AND vote snapshot BEFORE any buy request; survives termination
         return cur.lastrowid
@@ -284,7 +293,7 @@ class Journal:
         for condition,value in [('created>=?',start),('created<?',end),('status=?',status),('symbol=?',symbol)]:
             if value is not None:where+=' AND '+condition;values.append(value)
         if count_only:return self.db.execute('SELECT COUNT(*) FROM orders'+where,values).fetchone()[0]
-        return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available FROM orders'+where+' ORDER BY id DESC LIMIT ? OFFSET ?',(*values,limit,offset))]
+        return [dict(x) for x in self.db.execute('SELECT orders.*,EXISTS(SELECT 1 FROM consensus_votes WHERE order_id=orders.id) AS consensus_available,(SELECT summary FROM loss_reviews WHERE order_id=orders.id) AS loss_review_summary FROM orders'+where+' ORDER BY id DESC LIMIT ? OFFSET ?',(*values,limit,offset))]
 
     def clear_visible_history(self,symbol=None):
         scope,params=self.scope();where=" WHERE status IN ('settled','rejected')"+scope;values=list(params)

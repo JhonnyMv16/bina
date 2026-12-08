@@ -1,3 +1,7 @@
+# BINA 3.11.0
+
+**Tempo restante e revisão das perdas**: Operações mostra o contador dos contratos abertos; ao zerar, aguarda a liquidação confirmada pela corretora. No Histórico → entrada → Análise pós-perda, consulte condições observadas, votos, perfil da época, gráfico registrado e recomendações. Relatório local, sem cobrança de IA e sem alterar estratégias automaticamente. [Uso e limites](docs/REVISAO_PERDAS.md).
+
 # BINA 3.10.1
 
 **Estratégias e consensos** agora compartilham um menu, com abas Biblioteca e Editor. Use **Ocultar/Mostrar** nos cartões para organizar o seletor de novas operações, inclusive integrada e IA. Filtros permitem recuperar os ocultos. Vínculos existentes continuam, e a edição mantém o item oculto já associado. [Uso e comparação com os recursos do repositório original](docs/BIBLIOTECA_E_RECURSOS.md).

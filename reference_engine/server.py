@@ -28,10 +28,20 @@ def evaluate(payload):
             if isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0:raise ValueError('Invalid volume')
             item['volume']=v
         clean.append(item)
-    votes=[];evaluated=[None];original=collector.RULE_BASED_STRATEGIES
+    votes=[];evaluated=[None];observed=[None];observations={};original=collector.RULE_BASED_STRATEGIES
     def capture(name,fn):
         def call(df):
             evaluated[0]=int(df['epoch'].iloc[-1]) if len(df) else None
+            if not observations and len(df):
+                # Observe the actual prepared frame; never change it or its rules.
+                try:
+                    observed[0]=evaluated[0]
+                    for key in list(df.columns)[:80]:
+                        if key in ('volume','epoch') or not isinstance(key,str) or len(key)>80:continue
+                        value=df[key].iloc[-1];previous=df[key].iloc[-2] if len(df)>1 else None
+                        if isinstance(value,(int,float,numpy.number)) and not isinstance(value,(bool,numpy.bool_)) and math.isfinite(float(value)):
+                            observations[key]={'value':float(value),'previous':float(previous) if isinstance(previous,(int,float,numpy.number)) and math.isfinite(float(previous)) else None}
+                except Exception:observations.clear()
             direction,confidence=fn(df)
             if direction not in ('CALL','PUT',None):raise ValueError('Invalid vote')
             votes.append(dict(rule=name,direction=direction,note='Função original; abstenção também pode indicar indicador indisponível.' if direction is None else ''))
@@ -43,7 +53,7 @@ def evaluate(payload):
             warnings.simplefilter('ignore');direction,_=collector.collect_rule_signals(pandas.DataFrame(clean),balance=0,min_agree=4)
     finally:collector.RULE_BASED_STRATEGIES=original
     calls=sum(v['direction']=='CALL' for v in votes);puts=sum(v['direction']=='PUT' for v in votes);agreeing=[v['rule'] for v in votes if direction and v['direction']==direction]
-    return dict(revision=REVISION,source_sha256=SOURCE_SHA,collector_sha256=COLLECTOR_SHA,direction=direction,votes=votes,call_count=calls,put_count=puts,quorum=4,selected=len(votes),agreement_percent=5*len(agreeing),agreeing=agreeing,evaluated_epoch=evaluated[0],input_epoch=clean[-1]['epoch'],dummy_volume=not has_volume,reason='Coletor original: quatro votos; CALL tem precedência no conflito. '+('Volume ausente: placeholder interno zero da origem, não volume de mercado. ' if not has_volume else '')+'Candles avaliados: '+str(evaluated[0]))
+    return dict(revision=REVISION,source_sha256=SOURCE_SHA,collector_sha256=COLLECTOR_SHA,direction=direction,votes=votes,call_count=calls,put_count=puts,quorum=4,selected=len(votes),agreement_percent=5*len(agreeing),agreeing=agreeing,evaluated_epoch=evaluated[0],indicator_epoch=observed[0],observations=observations,input_epoch=clean[-1]['epoch'],dummy_volume=not has_volume,reason='Coletor original: quatro votos; CALL tem precedência no conflito. '+('Volume ausente: placeholder interno zero da origem, não volume de mercado. ' if not has_volume else '')+'Candles avaliados: '+str(evaluated[0]))
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass

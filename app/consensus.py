@@ -9,6 +9,7 @@ import math
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from .market_data import DataSpec,TIMEFRAMES,closed_series
+from .observations import from_series
 
 ORIGIN='https://github.com/alexisselorm/binary_options_bot'
 ORIGIN_COMMIT='a3c79c4ef3e3a5381c1b9479f608ff21cab8d8a7'
@@ -301,7 +302,9 @@ class ConsensusStrategy:
                 vote=rule_vote(name,f,p);note=''
                 if vote not in ('CALL','PUT',None):raise ValueError('Voto inválido.')
             votes.append(dict(rule=name,name=RULE_BY_ID[name][1],direction=vote,note=note))
-        return decide(votes,self.config)
+        result=decide(votes,self.config)
+        result.update(observations=from_series(f),indicator_epoch=recent[-1].epoch)
+        return result
     def signal(self,rows,settings=None):return self.evaluate(rows)['direction']
 
 
