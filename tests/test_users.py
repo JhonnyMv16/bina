@@ -167,14 +167,14 @@ class UserApiTests(unittest.TestCase):
                 attrs=dict(attrs)
                 if 'id' in attrs:self.ids.append(attrs['id'])
                 if 'data-page' in attrs:self.areas.append(attrs['data-page'])
-                if tag=='a' and attrs.get('aria-current')=='page':self.current.append(attrs['href'])
+                if tag=='a' and attrs.get('aria-current')=='page' and 'data-nav' in attrs:self.current.append(attrs['href'])
         for path,name,title,_,_,_ in PAGES:
             with self.subTest(path=path):
                 response=self.client.get(path)
                 self.assertEqual(response.status_code,200)
                 parsed=Page();parsed.feed(response.text)
                 self.assertEqual(parsed.areas,[name])
-                self.assertEqual(parsed.current,[path])
+                self.assertEqual(parsed.current,['/strategies' if path=='/consensus' else path])
                 self.assertEqual(len(parsed.ids),len(set(parsed.ids)))
                 self.assertIn(f'<title>{title} · BINA</title>',response.text)
                 self.assertNotIn('{{',response.text)

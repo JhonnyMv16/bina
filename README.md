@@ -1,3 +1,7 @@
+# BINA 3.10.1
+
+**Estratégias e consensos** agora compartilham um menu, com abas Biblioteca e Editor. Use **Ocultar/Mostrar** nos cartões para organizar o seletor de novas operações, inclusive integrada e IA. Filtros permitem recuperar os ocultos. Vínculos existentes continuam, e a edição mantém o item oculto já associado. [Uso e comparação com os recursos do repositório original](docs/BIBLIOTECA_E_RECURSOS.md).
+
 # BINA 3.10.0
 
 Nova página **Desempenho de estratégias**: ranking de lucro/prejuízo por estratégia e consenso, detalhes por moeda, ROI, acertos, perdas, empates, queda máxima e controles de pausa por versão, moeda ou seleção em prejuízo. Filtros por conta, período, moeda financeira e amostra mínima; versões antigas preservadas e separadas por hash. Pausas são manuais, mantendo contratos e limites. [Uso e critérios](docs/DESEMPENHO.md).

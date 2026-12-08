@@ -7,15 +7,24 @@ function renderConsensus(){
  const host=$('consensusProfiles'),stats=$('consensusStatsProfile'),previous=stats.value;host.replaceChildren();stats.replaceChildren(new Option('Escolha um perfil',''));
  $('consensusEmpty').hidden=!!consensusCatalog.profiles.length;
  for(const item of consensusCatalog.profiles){
-  stats.append(new Option(item.name+' · v'+item.version,item.id));const card=document.createElement('article');card.className='strategy-tile';
+  stats.append(new Option(item.name+' · v'+item.version,item.id));
+  const visibility=$('consensusVisibility')?.value||'all';if(visibility==='hidden'&&!item.hidden||visibility==='visible'&&item.hidden)continue;
+  const card=document.createElement('article');card.className='strategy-tile'+(item.hidden?' strategy-hidden':'');card.dataset.strategyId=item.id;
   const tag=document.createElement('span');tag.className='format-tag format-consensus';tag.textContent='CONSENSO · v'+item.version;
+  if(item.hidden){const hidden=document.createElement('span');hidden.className='visibility-tag';hidden.textContent='Oculta no seletor';card.append(hidden)}
   const name=document.createElement('h3');name.textContent=item.name;const description=document.createElement('p');description.className='strategy-description';description.textContent=item.description;
   const info=document.createElement('p');info.className='subtle';info.textContent=consensusTimeframe(item.data_requirements.timeframe_seconds)+' · '+item.required_candles+' velas · '+(item.used_by.length?'Em uso em '+item.used_by.length+' operação(ões)':'Disponível');
-  const controls=document.createElement('div');controls.className='strategy-tile-bottom';const edit=document.createElement('button');edit.type='button';edit.className='secondary compact';edit.textContent='Editar';edit.title='Editar este perfil sem duplicar na lista.';edit.addEventListener('click',async()=>{edit.disabled=true;try{const result=await api('consensus/'+encodeURIComponent(item.id)+'?include_metadata=true');openConsensus(result.config,item.id,result.sha256)}catch(err){toast(err.message)}finally{edit.disabled=false}});
+  const controls=document.createElement('div');controls.className='strategy-tile-bottom has-visibility';controls.append(strategyVisibilityButton(item,loadConsensus));const edit=document.createElement('button');edit.type='button';edit.className='secondary compact';edit.textContent='Editar';edit.title='Editar este perfil sem duplicar na lista.';edit.addEventListener('click',async()=>{edit.disabled=true;try{const result=await api('consensus/'+encodeURIComponent(item.id)+'?include_metadata=true');openConsensus(result.config,item.id,result.sha256)}catch(err){toast(err.message)}finally{edit.disabled=false}});
   const download=document.createElement('a');download.href='/api/strategies/'+encodeURIComponent(item.id)+'/source';download.textContent='Baixar JSON';const remove=document.createElement('button');remove.type='button';remove.className='secondary compact';remove.textContent='Excluir';remove.disabled=!!item.used_by.length;remove.title=item.used_by.length?'Troque o perfil das operações vinculadas antes de excluir.':'Excluir este perfil sem alterar o histórico';remove.addEventListener('click',async()=>{if(!window.confirm('Excluir '+item.name+' v'+item.version+'? O histórico será preservado.'))return;remove.disabled=true;try{await api('strategies/'+encodeURIComponent(item.id),'DELETE');await loadConsensus();$('consensusStatsRows').replaceChildren();$('consensusStatsNote').textContent='';toast('Perfil excluído.')}catch(err){toast(err.message);remove.disabled=!!item.used_by.length}});controls.append(edit,remove,download);if(item.used_by.length){const note=document.createElement('p');note.className='subtle';note.textContent='Para excluir, troque o perfil em: '+item.used_by.map(u=>u.symbol+(u.account?' · '+u.account:'')).join(', ')+'.';card.append(note)}card.append(tag,name,description,info,controls);host.append(card);
  }
+ $('consensusEmpty').hidden=!!host.children.length;
  if(consensusCatalog.profiles.some(p=>p.id===previous))stats.value=previous;
 }
+$('consensusVisibility')?.addEventListener('change',renderConsensus);
+document.addEventListener('DOMContentLoaded',async()=>{
+ if(!$('consensusPage'))return;const id=new URLSearchParams(window.location.search).get('edit');if(!id)return;
+ try{if(!consensusCatalog)await loadConsensus();const r=await api('consensus/'+encodeURIComponent(id)+'?include_metadata=true');openConsensus(r.config,id,r.sha256);window.history.replaceState(null,'','/consensus')}catch(err){toast(err.message)}
+},{once:true});
 function updateConsensusRules(){const chosen=[...document.querySelectorAll('[data-consensus-rule]:checked')].map(i=>i.value);$('consensusRuleCount').textContent=chosen.length+' selecionadas';$('consensusVolumeNote').hidden=$('consensusRevision').value==='upstream-a3c79c4'||!consensusCatalog.rules.some(r=>r.requires_volume&&chosen.includes(r.id));}
 function openConsensus(config=consensusCatalog.original_defaults||consensusCatalog.defaults,identifier=null,sha=null){
  editingConsensusId=identifier;editingConsensusSha=sha;

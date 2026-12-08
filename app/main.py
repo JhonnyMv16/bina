@@ -140,7 +140,7 @@ async def invalid_fields(request,exc):
 
 
 @app.get('/health')
-async def health():return {'ok':True,'version':'3.10.0'}
+async def health():return {'ok':True,'version':'3.10.1'}
 
 
 @app.get('/login')
@@ -242,7 +242,7 @@ async def status(account_key:str=Query('',max_length=64)):
 def engine_status(e):
     logs=[dict(x) for x in e.journal.db.execute('SELECT created,message FROM logs ORDER BY id DESC LIMIT 30')]
     saved_report=latest_report(e.journal)
-    return dict(version='3.10.0',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
+    return dict(version='3.10.1',mode=e.broker.mode,account=e.broker.account,running=e.running,connected=e.connected,
         auth_type=e.broker.auth_type,auth_expires_at=e.broker.expires_at,auth_expired=e.broker.auth_expired,
         available_modes={m:bool(e.journal.integration('account_'+m,{}).get('token_encrypted')) for m in ('demo','real')},
         reconnection=e.reconnection(),connection=e.connection_status(),provider=getattr(e.broker,'provider','deriv'),
@@ -758,6 +758,20 @@ async def save_operation_limits(data:LimitsInput,mode:Literal['demo','real']=Que
 async def strategy_list():
     e=app.state.engine
     return {'items':[{**item,'used_by':e.strategies.references(item['id'])} for item in e.strategies.list()],'mode':e.broker.mode}
+
+
+class StrategyVisibilityInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    hidden:bool=Field(strict=True)
+
+
+@app.put('/api/strategies/{strategy_id}/visibility')
+async def strategy_visibility(strategy_id:str,data:StrategyVisibilityInput,user=Depends(administrator)):
+    e=app.state.engine
+    async with e.gate:
+        item=e.strategies.set_hidden(strategy_id,data.hidden)
+        e.journal.log(f'{item["name"]}: '+('oculta' if data.hidden else 'visível')+f' no seletor de novas operações por {user["username"]}. Vínculos e execução preservados.')
+    return item
 
 
 @app.get('/api/strategies/template',dependencies=[Depends(administrator)])

@@ -11,7 +11,7 @@ PAGES=(
     ('/market','market','Mercado e calendário','Preços observados, sinais e contexto externo.',False,'Operação'),
     ('/limits','limits','Limites da conta','Controle quantas entradas e quanto dinheiro podem aguardar resultado juntos.',False,'Operação'),
     ('/consensus','consensus','Motor de consenso','Combine estratégias técnicas e confira os votos de cada análise.',True,'Operação'),
-    ('/strategies','strategies','Biblioteca de estratégias','Cadastre scripts JSON ou Python para usar nos pares em Operações.',True,'Operação'),
+    ('/strategies','strategies','Estratégias e consensos','Organize scripts, perfis de consenso e a seleção de novas operações.',True,'Operação'),
     ('/history','history','Histórico detalhado','Entradas e resultados registrados na conta selecionada.',False,'Análise'),
     ('/analytics','analytics','Análise por horário','Distribuição dos resultados por hora de entrada.',False,'Análise'),
     ('/performance','performance','Desempenho de estratégias','Compare estratégias, consensos e resultados por moeda.',False,'Análise'),
@@ -39,10 +39,11 @@ def render_page(path,role):
     navigation=[];last_group=None
     for url,_,label,_,restricted,group in PAGES:
         if restricted and role!='admin':continue
+        if url=='/consensus':continue  # Same workspace, reachable by its tab and existing URL.
         if group!=last_group:
             navigation.append(f'<span class="nav-group">{escape(group)}</span>')
             last_group=group
-        active=' class="active" aria-current="page"' if url==('/history' if path=='/entry' else path) else ''
+        active=' class="active" aria-current="page"' if url==('/history' if path=='/entry' else '/strategies' if path=='/consensus' else path) else ''
         navigation.append(f'<a href="{url}" data-nav="{url}"{active}>{escape(label)}</a>')
     slots={'TITLE':escape(title),'SUBTITLE':escape(description),
            'NAVIGATION':'\n'.join(navigation),'CONTENT':template(f'pages/{name}.html')}

@@ -149,7 +149,18 @@ class StrategyStore:
         columns={r['name'] for r in self.db.execute('PRAGMA table_info(strategies)')}
         if 'kind' not in columns:self.db.execute("ALTER TABLE strategies ADD COLUMN kind TEXT NOT NULL DEFAULT 'json'")
         self.db.execute('CREATE TABLE IF NOT EXISTS strategy_revisions(strategy_id TEXT NOT NULL,sha256 TEXT NOT NULL,source TEXT NOT NULL,archived REAL NOT NULL,PRIMARY KEY(strategy_id,sha256))')
+        self.db.execute('CREATE TABLE IF NOT EXISTS strategy_visibility(strategy_id TEXT PRIMARY KEY,hidden INTEGER NOT NULL CHECK(hidden IN (0,1)))')
         self.db.commit()
+
+    def is_hidden(self,identifier):
+        row=self.db.execute('SELECT hidden FROM strategy_visibility WHERE strategy_id=?',(identifier,)).fetchone()
+        return bool(row and row['hidden'])
+
+    def set_hidden(self,identifier,hidden):
+        self.get(identifier)
+        self.db.execute('INSERT INTO strategy_visibility(strategy_id,hidden) VALUES(?,?) ON CONFLICT(strategy_id) DO UPDATE SET hidden=excluded.hidden',(identifier,int(hidden)))
+        self.db.commit()
+        return self.metadata(identifier,self.journal.config())
 
     def edit_consensus(self,identifier,config):
         old=self.get(identifier)
@@ -178,10 +189,10 @@ class StrategyStore:
         return strategy
 
     def metadata(self,identifier,config):
-        if identifier==AI_ID:return ai_metadata(self.journal)
+        if identifier==AI_ID:return {**ai_metadata(self.journal),'hidden':self.is_hidden(identifier)}
         strategy=self.get(identifier)
-        if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,required_candles=config.slow*3+2,format='builtin',description='EMA configurável e RSI simples de 14 períodos. Experimental.')
-        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'],data_requirements=strategy.data_spec.public())
+        if strategy is None:return dict(id=BUILTIN,name='EMA + RSI integrada',version='1',sha256='builtin',builtin=True,hidden=self.is_hidden(identifier),required_candles=config.slow*3+2,format='builtin',description='EMA configurável e RSI simples de 14 períodos. Experimental.')
+        return dict(id=identifier,name=strategy.source['name'],version=strategy.source['version'],sha256=strategy.sha,builtin=False,hidden=self.is_hidden(identifier),format=strategy.kind,required_candles=strategy.required,description=strategy.source['description'],data_requirements=strategy.data_spec.public())
 
     def list(self):
         config=self.journal.config()
@@ -227,4 +238,5 @@ class StrategyStore:
         if identifier in (BUILTIN,AI_ID):raise ValueError('A estratégia integrada não pode ser removida.')
         self.get(identifier)
         if self.references(identifier):raise ValueError('Troque a estratégia dos pares que usam esta versão em Operações antes de removê-la.')
-        self.db.execute('DELETE FROM strategies WHERE id=?',(identifier,));self.db.commit()
+        self.db.execute('DELETE FROM strategies WHERE id=?',(identifier,))
+        self.db.execute('DELETE FROM strategy_visibility WHERE strategy_id=?',(identifier,));self.db.commit()

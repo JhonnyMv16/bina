@@ -216,12 +216,18 @@ function updateLibraryLock(s=state){
  $('importStrategy').disabled=libraryBusy||locked;$('validateStrategy').disabled=libraryBusy;
 }
 async function loadStrategies(){strategyCatalog=await api('strategies');renderStrategies()}
+function strategyVisibilityButton(item,reload){
+ const button=document.createElement('button');button.type='button';button.className='secondary compact visibility-button';button.textContent=item.hidden?'Mostrar':'Ocultar';button.title=item.hidden?'Mostrar no seletor de novas operações':'Ocultar somente do seletor; operações vinculadas continuam';
+ button.addEventListener('click',async()=>{button.disabled=true;try{const result=await api('strategies/'+encodeURIComponent(item.id)+'/visibility','PUT',{hidden:!item.hidden});item.hidden=result.hidden;await reload();toast(result.hidden?'Oculta nas novas operações. Vínculos existentes continuam.':'Disponível novamente nas novas operações.')}catch(err){toast(err.message)}finally{button.disabled=false}});
+ return button;
+}
 function renderStrategies(){
  if(!strategyCatalog)return;const query=($('strategySearch').value||'').trim().toLocaleLowerCase('pt-BR'),type=$('strategyType').value;
- const items=strategyCatalog.items.filter(i=>(type==='all'||i.format===type)&&(i.name+' '+i.description).toLocaleLowerCase('pt-BR').includes(query));
+ const visibility=$('strategyVisibility')?.value||'all';
+ const items=strategyCatalog.items.filter(i=>(type==='all'||i.format===type)&&(visibility==='all'||visibility==='hidden'&&i.hidden||visibility==='visible'&&!i.hidden)&&(i.name+' '+i.description).toLocaleLowerCase('pt-BR').includes(query));
  $('strategyCount').textContent=strategyCatalog.items.length+' estratégias';$('strategyRows').replaceChildren();$('strategyEmpty').hidden=!!items.length;
  for(const item of items){
-  const card=document.createElement('article');card.className='strategy-tile';card.dataset.strategyId=item.id;
+  const card=document.createElement('article');card.className='strategy-tile'+(item.hidden?' strategy-hidden':'');card.dataset.strategyId=item.id;
   const head=document.createElement('div');head.className='strategy-tile-head';const format=document.createElement('span');format.className='format-tag format-'+item.format;format.textContent=({builtin:'INTEGRADA',json:'JSON',python:'PYTHON',ai:'IA',consensus:'CONSENSO'})[item.format]||item.format;
   const version=document.createElement('span');version.className='strategy-tile-version';version.textContent='v'+item.version;head.append(format,version);
   if(!item.builtin){
@@ -234,6 +240,9 @@ function renderStrategies(){
   const title=document.createElement('h3'),description=document.createElement('p');title.textContent=item.name;description.className='strategy-description';description.textContent=item.description;
   const bottom=document.createElement('div');bottom.className='strategy-tile-bottom';const usage=document.createElement('span');usage.className='strategy-use'+(item.used_by.length?' in-use':'');usage.textContent=item.used_by.length?'Vinculada a '+item.used_by.length+' '+(item.used_by.length===1?'ativo':'ativos'):'Disponível';bottom.append(usage);
   if(item.format==='ai'){const link=document.createElement('a');link.href='/ai';link.textContent='Configurar IA ↗';bottom.append(link)}else{const candles=document.createElement('span');candles.className='subtle';candles.textContent=item.required_candles+' velas';bottom.append(candles)}
+  bottom.classList.add('has-visibility');bottom.append(strategyVisibilityButton(item,loadStrategies));
+  if(item.hidden){const hidden=document.createElement('span');hidden.className='visibility-tag';hidden.textContent='Oculta no seletor';head.append(hidden)}
+  if(item.format==='consensus'){const edit=document.createElement('a');edit.href='/consensus?edit='+encodeURIComponent(item.id);edit.textContent='Editar consenso ↗';edit.className='strategy-editor-link';bottom.append(edit)}
   const details=document.createElement('details');details.className='strategy-info';const summary=document.createElement('summary');summary.textContent='Ver detalhes';const full=document.createElement('p');full.textContent=item.description;const minimum=document.createElement('p');const requirements=item.data_requirements||{timeframe_seconds:60,contexts:{},volume_required:'none'};minimum.textContent='Histórico mínimo: '+item.required_candles+' velas fechadas de '+(requirements.timeframe_seconds/60)+' min.'+(Object.keys(requirements.contexts||{}).length?' Contextos: '+Object.entries(requirements.contexts).map(([tf,n])=>tf/60+' min ('+n+' velas)').join(', ')+'.':'')+(requirements.volume_required!=='none'?' Exige volume '+requirements.volume_required+'; fonte sem esse dado bloqueia o início.':'');details.append(summary,full,minimum);
   if(item.used_by.length){const list=document.createElement('ul');for(const u of item.used_by){const li=document.createElement('li');li.textContent=(u.mode==='real'?'Real':'Demo')+(u.account?' · '+u.account:'')+' · '+u.symbol;list.append(li)}const note=document.createElement('p');note.textContent='Para excluir, troque a estratégia dessas operações primeiro, inclusive as paradas.';details.append(list,note)}
   if(!item.builtin){const hash=document.createElement('code');hash.textContent='SHA-256: '+item.sha256;details.append(hash)}
@@ -241,6 +250,7 @@ function renderStrategies(){
  }
  updateLibraryLock();
 }
+$('strategyVisibility')?.addEventListener('change',renderStrategies);
 function openStrategyUpload(){const form=$('strategyUpload');form.reset();$('strategyValidation').hidden=true;$('strategyFileName').textContent='Nenhum arquivo selecionado.';updateLibraryLock();$('strategyDialog').showModal()}
 $('openStrategyUpload')?.addEventListener('click',openStrategyUpload);$('closeStrategyUpload')?.addEventListener('click',()=>$('strategyDialog').close());
 $('strategySearch')?.addEventListener('input',renderStrategies);$('strategyType')?.addEventListener('change',renderStrategies);

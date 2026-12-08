@@ -88,7 +88,11 @@ class OperationStore:
         else:
             row=self.journal.db.execute('SELECT value FROM config WHERE id=?',(1 if mode=='demo' else 2,)).fetchone()
             limits=Settings.model_validate_json(row['value']) if row else Settings()
-        for asset in plan.assets:self.strategies.get(asset.strategy_id);asset.config(limits)
+        previous={a.symbol:a.strategy_id for a in self.get(mode)}
+        for asset in plan.assets:
+            self.strategies.get(asset.strategy_id);asset.config(limits)
+            if self.strategies.is_hidden(asset.strategy_id) and previous.get(asset.symbol)!=asset.strategy_id:
+                raise ValueError('Estratégia oculta para novas operações. Em Estratégias e consensos, use Mostrar nas operações antes de associá-la a outro par.')
         self.journal.save_integration('operations_'+mode,[a.model_dump() for a in plan.assets])
     def asset(self,symbol):
         for asset in self.get():
